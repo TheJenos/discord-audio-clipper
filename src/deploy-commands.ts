@@ -5,10 +5,16 @@ import leaveCommand from './commands/leave';
 import clipCommand from './commands/clip';
 import autojoinCommand from './commands/autojoin';
 import voiceclipCommand from './commands/voiceclip';
+import soundboardCommand from './commands/soundboard';
 
-const commands = [joinCommand, leaveCommand, clipCommand, autojoinCommand, voiceclipCommand].map(
-  (command) => command.data.toJSON()
-);
+const commands = [
+  joinCommand,
+  leaveCommand,
+  clipCommand,
+  autojoinCommand,
+  voiceclipCommand,
+  soundboardCommand,
+].map((command) => command.data.toJSON());
 
 const rest = new REST().setToken(config.token);
 

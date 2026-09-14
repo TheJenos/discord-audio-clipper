@@ -40,6 +40,12 @@ troubleshooting, see **[docs/GUIDE.md](docs/GUIDE.md)**.
   keyword-spotting model — no account, API key, or per-use cost, but it
   needs a one-time setup step by whoever runs the bot — see
   [docs/GUIDE.md](docs/GUIDE.md#6-voiceclip-clip-that-setup).
+- `/soundboard add <name> <sound>` uploads a short audio clip to the
+  soundboard; `/soundboard remove <name>` deletes one, and `/soundboard list`
+  shows what's saved. `/soundboard post` publishes (or refreshes) a message
+  full of buttons — one per clip — in the current text channel; anyone who
+  clicks one hears it played into their current voice channel (the bot joins
+  automatically if it isn't already connected there).
 
 ## Setup
 
@@ -95,6 +101,8 @@ All settings live in `.env` (see `.env.example`):
 | `ASR_ENCODER_PATH`, `ASR_DECODER_PATH`, `ASR_TOKENS_PATH` | Paths to an offline sherpa-onnx Whisper model, for an optional second trigger check by transcription instead of keyword spotting | — |
 | `WAKE_WORD_PHRASES`      | Comma-separated trigger phrases the transcription check matches   | `please clip that` |
 | `VERBOSE` (or `--verbose`) | Logs every transcript the transcription check produces, not just ones that match a trigger phrase | off |
+| `SOUNDBOARD_MAX_FILE_SIZE_BYTES` | Max size accepted by `/soundboard add`  | `2097152` (2MB) |
+| `SOUNDBOARD_MAX_CLIPS`   | Max number of soundboard clips per server                  | `100`   |
 
 `/clip` accepts an optional `seconds` argument, capped at
 `RECORD_WINDOW_SECONDS`.

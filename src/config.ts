@@ -66,4 +66,10 @@ export const config = {
     .split(',')
     .map((phrase) => phrase.trim())
     .filter(Boolean),
+  // Soundboard: `/soundboard add` uploads are capped at this size (bytes,
+  // default 2MB - plenty for a short clip, small enough to keep disk usage
+  // and download time sane).
+  soundboardMaxFileSizeBytes: Number(process.env.SOUNDBOARD_MAX_FILE_SIZE_BYTES) || 2 * 1024 * 1024,
+  // Max number of clips a single guild can have saved at once.
+  soundboardMaxClips: Number(process.env.SOUNDBOARD_MAX_CLIPS) || 100,
 };

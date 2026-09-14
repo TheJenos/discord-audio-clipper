@@ -1,23 +1,33 @@
-import { Client, GatewayIntentBits, Collection, Guild } from 'discord.js';
+import { Client, GatewayIntentBits, Collection, Guild, ButtonInteraction } from 'discord.js';
 import { getVoiceConnection, getVoiceConnections } from '@discordjs/voice';
 import { config } from './config';
 import * as recorder from './voice/recorder';
 import { connectAndRecord } from './voice/connect';
+import { playSoundFile } from './voice/playSound';
 import * as leaveGrace from './voice/leaveGrace';
 import * as settingsStore from './store/settingsStore';
+import * as soundboardStore from './store/soundboardStore';
 import type { Command } from './types';
 import joinCommand from './commands/join';
 import leaveCommand from './commands/leave';
 import clipCommand from './commands/clip';
 import autojoinCommand from './commands/autojoin';
 import voiceclipCommand from './commands/voiceclip';
+import soundboardCommand from './commands/soundboard';
 
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
 });
 
 client.commands = new Collection<string, Command>();
-for (const command of [joinCommand, leaveCommand, clipCommand, autojoinCommand, voiceclipCommand]) {
+for (const command of [
+  joinCommand,
+  leaveCommand,
+  clipCommand,
+  autojoinCommand,
+  voiceclipCommand,
+  soundboardCommand,
+]) {
   client.commands.set(command.data.name, command);
 }
 
@@ -42,6 +52,11 @@ client.once('clientReady', async (readyClient) => {
 });
 
 client.on('interactionCreate', async (interaction) => {
+  if (interaction.isButton()) {
+    await handleSoundboardButton(interaction);
+    return;
+  }
+
   if (!interaction.isChatInputCommand()) return;
 
   const command = client.commands.get(interaction.commandName);
@@ -73,6 +88,60 @@ client.on('interactionCreate', async (interaction) => {
     }
   }
 });
+
+const SOUNDBOARD_BUTTON_PREFIX = 'sb:';
+
+async function handleSoundboardButton(interaction: ButtonInteraction): Promise<void> {
+  if (!interaction.customId.startsWith(SOUNDBOARD_BUTTON_PREFIX)) return;
+  if (!interaction.guild) return;
+
+  const name = interaction.customId.slice(SOUNDBOARD_BUTTON_PREFIX.length);
+  const clip = soundboardStore.getClip(interaction.guild.id, name);
+
+  if (!clip) {
+    await interaction.reply({
+      content: "That clip no longer exists. Ask someone to run `/soundboard post` to refresh this message.",
+      ephemeral: true,
+    });
+    return;
+  }
+
+  const member = await interaction.guild.members.fetch(interaction.user.id);
+  const channel = member.voice.channel;
+  if (!channel) {
+    await interaction.reply({ content: 'Join a voice channel first to hear the soundboard.', ephemeral: true });
+    return;
+  }
+
+  await interaction.deferReply({ ephemeral: true });
+
+  let connection = getVoiceConnection(interaction.guild.id);
+  if (connection && connection.joinConfig.channelId !== channel.id) {
+    await interaction.editReply(
+      `I'm currently in <#${connection.joinConfig.channelId}>. Join me there to hear the soundboard, ` +
+        'or ask someone to `/leave` first.'
+    );
+    return;
+  }
+
+  if (!connection) {
+    try {
+      connection = await connectAndRecord(channel);
+    } catch (err) {
+      console.error(`Failed to join ${channel.id} for soundboard playback:`, err);
+      await interaction.editReply('Could not connect to your voice channel in time.');
+      return;
+    }
+  }
+
+  try {
+    await playSoundFile(connection, soundboardStore.clipFilePath(interaction.guild.id, clip));
+    await interaction.editReply(`🔊 Played **${clip.displayName}**.`);
+  } catch (err) {
+    console.error(`Failed to play soundboard clip ${clip.name} in guild ${interaction.guild.id}:`, err);
+    await interaction.editReply('Something went wrong while playing that clip.');
+  }
+}
 
 // Leaves and stops recording after a grace period once a channel empties,
 // aborting if someone rejoins before the timer fires.
