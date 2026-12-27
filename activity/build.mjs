@@ -35,5 +35,5 @@ await build({
   minify: true,
   define: { BUILD: JSON.stringify(settings) },
 });
-for (const file of ['index.html', 'style.css']) await cp(path.join(here, file), path.join(out, file));
+for (const file of ['index.html', 'privacy.html', 'terms.html', 'style.css']) await cp(path.join(here, file), path.join(out, file));
 console.log(`Built the Activity${settings.emulators ? ' for the local emulators' : ''}.`);

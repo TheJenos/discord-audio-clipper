@@ -115,3 +115,8 @@ small { color: var(--muted); font-size: 0.875rem; }
 #clips .actions button { flex: 1; padding: 0 0.5rem; color: var(--muted); font-size: 0.875rem; font-weight: 500; }
 #clips .actions button + button { border-left: 1px solid var(--line); }
 #clips .actions .confirm { color: var(--danger); }
+
+.document { max-width: 44rem; line-height: 1.6; }
+.document h2 { margin: 2rem 0 0.5rem; font-size: 1.125rem; }
+.document li { margin: 0.375rem 0; }
+.document a { color: var(--accent); }
