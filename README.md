@@ -46,6 +46,10 @@ troubleshooting, see **[docs/GUIDE.md](docs/GUIDE.md)**.
   full of buttons — one per clip — in the current text channel; anyone who
   clicks one hears it played into their current voice channel (the bot joins
   automatically if it isn't already connected there).
+- **Soundboard Activity** — `/soundboard open` opens the same soundboard inside
+  Discord, where anyone in the voice channel can upload audio, preview it
+  privately, and have the bot play it to the whole channel. It needs some
+  one-time setup — see [docs/GUIDE.md](docs/GUIDE.md#13-soundboard-activity-setup).
 
 ## Setup
 
@@ -101,8 +105,11 @@ All settings live in `.env` (see `.env.example`):
 | `ASR_ENCODER_PATH`, `ASR_DECODER_PATH`, `ASR_TOKENS_PATH` | Paths to an offline sherpa-onnx Whisper model, for an optional second trigger check by transcription instead of keyword spotting | — |
 | `WAKE_WORD_PHRASES`      | Comma-separated trigger phrases the transcription check matches   | `please clip that` |
 | `VERBOSE` (or `--verbose`) | Logs every transcript the transcription check produces, not just ones that match a trigger phrase | off |
-| `SOUNDBOARD_MAX_FILE_SIZE_BYTES` | Max size accepted by `/soundboard add`  | `2097152` (2MB) |
+| `SOUNDBOARD_MAX_FILE_SIZE_BYTES` | Max size of an uploaded soundboard clip | `2097152` (2MB) |
 | `SOUNDBOARD_MAX_CLIPS`   | Max number of soundboard clips per server                  | `100`   |
+| `SOUNDBOARD_MAX_SECONDS` | Longest soundboard clip that can be uploaded               | `300`   |
+| `CLIENT_SECRET`          | OAuth2 client secret; setting it turns on the soundboard Activity | off |
+| `ACTIVITY_PORT`, `ACTIVITY_HOST` | Where the Activity's web server listens             | `3000`, `127.0.0.1` |
 
 `/clip` accepts an optional `seconds` argument, capped at
 `RECORD_WINDOW_SECONDS`.

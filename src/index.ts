@@ -3,7 +3,8 @@ import { getVoiceConnection, getVoiceConnections } from '@discordjs/voice';
 import { config } from './config';
 import * as recorder from './voice/recorder';
 import { connectAndRecord } from './voice/connect';
-import { playSoundFile } from './voice/playSound';
+import { SoundboardError, playClip } from './soundboard/soundboard';
+import { startActivityServer } from './activity/server';
 import * as leaveGrace from './voice/leaveGrace';
 import * as settingsStore from './store/settingsStore';
 import * as soundboardStore from './store/soundboardStore';
@@ -37,6 +38,7 @@ const DEV_AUTO_JOIN_CHANNEL_ID = '707093966490828813';
 
 client.once('clientReady', async (readyClient) => {
   console.log(`Logged in as ${readyClient.user.tag}`);
+  startActivityServer(readyClient);
 
   if (process.env.TS_NODE_DEV) {
     try {
@@ -115,29 +117,15 @@ async function handleSoundboardButton(interaction: ButtonInteraction): Promise<v
 
   await interaction.deferReply({ ephemeral: true });
 
-  let connection = getVoiceConnection(interaction.guild.id);
-  if (connection && connection.joinConfig.channelId !== channel.id) {
-    await interaction.editReply(
-      `I'm currently in <#${connection.joinConfig.channelId}>. Join me there to hear the soundboard, ` +
-        'or ask someone to `/leave` first.'
-    );
-    return;
-  }
-
-  if (!connection) {
-    try {
-      connection = await connectAndRecord(channel);
-    } catch (err) {
-      console.error(`Failed to join ${channel.id} for soundboard playback:`, err);
-      await interaction.editReply('Could not connect to your voice channel in time.');
-      return;
-    }
-  }
-
   try {
-    await playSoundFile(connection, soundboardStore.clipFilePath(interaction.guild.id, clip));
+    const { finished } = await playClip(channel, clip, interaction.user.id);
+    await finished;
     await interaction.editReply(`🔊 Played **${clip.displayName}**.`);
   } catch (err) {
+    if (err instanceof SoundboardError) {
+      await interaction.editReply(err.message);
+      return;
+    }
     console.error(`Failed to play soundboard clip ${clip.name} in guild ${interaction.guild.id}:`, err);
     await interaction.editReply('Something went wrong while playing that clip.');
   }

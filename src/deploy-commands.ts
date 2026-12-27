@@ -1,4 +1,5 @@
-import { REST, Routes } from 'discord.js';
+import { ApplicationCommandType, REST, Routes } from 'discord.js';
+import type { APIApplicationCommand } from 'discord.js';
 import { config } from './config';
 import joinCommand from './commands/join';
 import leaveCommand from './commands/leave';
@@ -24,7 +25,15 @@ const rest = new REST().setToken(config.token);
       ? Routes.applicationGuildCommands(config.clientId, config.guildId)
       : Routes.applicationCommands(config.clientId);
 
-    await rest.put(route, { body: commands });
+    // Enabling Activities gives the app a global "Launch" Entry Point command.
+    // Discord rejects a global bulk update that leaves it out, so carry it over.
+    const entryPoints = config.guildId
+      ? []
+      : ((await rest.get(route)) as APIApplicationCommand[]).filter(
+          (command) => command.type === ApplicationCommandType.PrimaryEntryPoint
+        );
+
+    await rest.put(route, { body: [...commands, ...entryPoints] });
 
     console.log(
       `Registered ${commands.length} slash command(s)${config.guildId ? ` to guild ${config.guildId}` : ' globally'}.`

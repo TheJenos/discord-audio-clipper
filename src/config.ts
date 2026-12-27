@@ -72,4 +72,12 @@ export const config = {
   soundboardMaxFileSizeBytes: Number(process.env.SOUNDBOARD_MAX_FILE_SIZE_BYTES) || 2 * 1024 * 1024,
   // Max number of clips a single guild can have saved at once.
   soundboardMaxClips: Number(process.env.SOUNDBOARD_MAX_CLIPS) || 100,
+  // Longest clip that can be uploaded to the soundboard.
+  soundboardMaxSeconds: Number(process.env.SOUNDBOARD_MAX_SECONDS) || 300,
+  // The soundboard Activity. Its web server only starts when the client
+  // secret is set, since signing users in needs it.
+  clientSecret: process.env.CLIENT_SECRET || null,
+  activityPort: Number(process.env.ACTIVITY_PORT) || 3000,
+  // Loopback by default: Discord reaches it through a tunnel or reverse proxy.
+  activityHost: process.env.ACTIVITY_HOST || '127.0.0.1',
 };

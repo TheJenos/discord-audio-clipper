@@ -15,6 +15,8 @@ export interface SoundboardClip {
   fileName: string;
   addedBy: string;
   addedAt: number;
+  /** Missing on clips saved before durations were tracked. */
+  seconds?: number;
 }
 
 export interface SoundboardMessageRef {

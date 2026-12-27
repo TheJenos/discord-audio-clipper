@@ -8,9 +8,10 @@
     "node": ">=18.0.0"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && npm run build:activity",
+    "build:activity": "tsc -p activity && esbuild activity/app.ts --bundle --minify --target=es2022 --outfile=dist/activity-ui/app.js",
     "start": "node dist/index.js",
-    "dev": "ts-node-dev --respawn --transpile-only src/index.ts --verbose",
+    "dev": "npm run build:activity && ts-node-dev --respawn --transpile-only src/index.ts --verbose",
     "deploy-commands": "node dist/deploy-commands.js",
     "deploy-commands:dev": "ts-node src/deploy-commands.ts",
     "setup-voiceclip": "bash scripts/setup-voiceclip.sh"
@@ -27,8 +28,10 @@
     "sherpa-onnx-node": "^1.13.7"
   },
   "devDependencies": {
+    "@discord/embedded-app-sdk": "^2.5.0",
     "@types/fluent-ffmpeg": "^2.1.28",
     "@types/node": "^20.14.0",
+    "esbuild": "^0.28.2",
     "ts-node": "^10.9.2",
     "ts-node-dev": "^2.0.0",
     "typescript": "^5.5.0"

@@ -18,6 +18,7 @@ how to run it in production, and how to debug it when something goes wrong.
 10. [Running in production](#10-running-in-production)
 11. [Troubleshooting](#11-troubleshooting)
 12. [Project layout / extending the bot](#12-project-layout--extending-the-bot)
+13. [Soundboard Activity setup](#13-soundboard-activity-setup)
 
 ---
 
@@ -635,6 +636,19 @@ and [§6](#6-voiceclip-clip-that-setup)):
 | `/voiceclip channel set <channel>` | Posts future "please clip that" clips to this text channel instead of the voice chat. |
 | `/voiceclip channel clear` | Goes back to posting in whichever voice channel's own chat the phrase was said in. |
 
+### `/soundboard`
+
+| Subcommand | Effect |
+|---|---|
+| `/soundboard add <name> <sound>` | Uploads a clip, replacing any clip with the same name. |
+| `/soundboard remove <name>` | Deletes a clip. |
+| `/soundboard list` | Lists the saved clips. |
+| `/soundboard post` | Posts (or refreshes) a message with one play button per clip. |
+| `/soundboard open` | Opens the soundboard Activity — see [§13](#13-soundboard-activity-setup). |
+
+Uploads are re-encoded to mp3 on the way in, so a file that isn't really
+audio is refused straight away rather than failing when someone plays it.
+
 ## 10. Running in production
 
 The build output is plain Node — any process manager works. A minimal
@@ -805,6 +819,12 @@ src/
   types.ts                Command interface, discord.js Client augmentation
   index.ts                client wiring, interaction dispatch, voiceStateUpdate
   deploy-commands.ts      registers all commands' .data with Discord's API
+  activity/
+    server.ts                the Activity's web server: page + JSON API
+    auth.ts                  works out which user and server a session belongs to
+  soundboard/
+    soundboard.ts            save/delete/play clips; shared by command, buttons, Activity
+    normalizeAudio.ts        validates uploads and re-encodes them to mp3
   commands/
     join.ts
     leave.ts
@@ -822,6 +842,8 @@ src/
     leaveGrace.ts            debounce timers for auto-leave
   store/
     settingsStore.ts         JSON-backed per-guild settings
+    soundboardStore.ts       JSON-backed clip list; audio lives in data/soundboard/<guild>/
+activity/                  the Activity's page (bundled to dist/activity-ui/)
 assets/
   clip-notify.pcm            confirmation chime (raw 48kHz/stereo/16-bit PCM)
 ```
@@ -881,3 +903,48 @@ when each fade starts and how long it takes; nudge `frequency` for pitch,
 for overall loudness (peak ≈ -32dB / RMS ≈ -40dB at that setting — check
 with `ffmpeg -f s16le -ar 48000 -ac 2 -i assets/clip-notify.pcm -af astats
 -f null -` after changing it).
+
+## 13. Soundboard Activity setup
+
+The Activity is a web page Discord shows inside a voice channel. The bot
+serves it itself, so clips play through the bot's own voice connection and
+the Activity, `/soundboard`, and the posted buttons all share one clip list.
+
+1. **Give the server a public HTTPS address.** Discord has to reach
+   `ACTIVITY_PORT`. In production use your usual reverse proxy; to try it
+   locally, a quick tunnel works:
+   ```bash
+   cloudflared tunnel --url http://localhost:3000
+   ```
+2. **In the [Developer Portal](https://discord.com/developers/applications)**,
+   open your application and:
+   - **OAuth2**: add `https://127.0.0.1` as a redirect. Discord requires one to
+     exist, but never actually sends anyone there. Copy the **Client Secret**.
+   - **Activities → Settings**: turn on **Enable Activities** and tick the
+     platforms you want.
+   - **Activities → URL Mappings**: map the prefix `/` to your address from
+     step 1, without `https://`.
+3. Put the secret in `.env` as `CLIENT_SECRET`.
+4. Run `npm run build`, `npm run deploy-commands`, and `npm start`. The log
+   should say `Soundboard Activity listening on …`.
+5. Join a voice channel and run `/soundboard open`.
+
+Until Discord has approved the app for wider use, only the application's owner
+and its developer team can open the Activity.
+
+**Who can do what:** anyone who can open the Activity in a server can upload,
+preview, and delete that server's clips, the same as with `/soundboard`.
+Playing needs you to be in a voice channel, and stopping needs you to be in the
+bot's. The server never trusts the page about who or where you are: the user
+comes from Discord sign-in, and the server from Discord's record of the running
+Activity.
+
+**If something's wrong:**
+
+- *Blank page or "refused to connect"*: the URL mapping doesn't reach the bot.
+  Open the public address in a browser; you should see "Open this from Discord".
+  Quick-tunnel addresses change on every run, so update the mapping too.
+- *"Discord sign-in failed"*: check `CLIENT_SECRET` and the redirect. The bot's
+  log has Discord's reason.
+- *Clips from the Activity aren't in the bot's recordings*: expected. `/clip`
+  records people, not the bot itself.

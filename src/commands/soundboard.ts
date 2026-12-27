@@ -1,29 +1,12 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, SlashCommandBuilder, TextChannel } from 'discord.js';
 import * as soundboardStore from '../store/soundboardStore';
+import { MAX_NAME_LENGTH, SoundboardError, assertCanSave, deleteClip, saveClip } from '../soundboard/soundboard';
 import { config } from '../config';
 import type { Command } from '../types';
 
-const MAX_NAME_LENGTH = 60;
 const BUTTONS_PER_ROW = 5;
 const ROWS_PER_MESSAGE = 5;
 const CLIPS_PER_MESSAGE = BUTTONS_PER_ROW * ROWS_PER_MESSAGE;
-
-const EXTENSION_BY_MIME: Record<string, string> = {
-  'audio/mpeg': '.mp3',
-  'audio/mp3': '.mp3',
-  'audio/ogg': '.ogg',
-  'audio/wav': '.wav',
-  'audio/x-wav': '.wav',
-  'audio/wave': '.wav',
-  'audio/webm': '.webm',
-  'audio/flac': '.flac',
-  'audio/x-flac': '.flac',
-  'audio/mp4': '.m4a',
-  'audio/x-m4a': '.m4a',
-};
-const ALLOWED_EXTENSIONS = new Set(['.mp3', '.ogg', '.wav', '.webm', '.flac', '.m4a', '.opus']);
 
 export function buttonCustomId(name: string): string {
   return `sb:${name}`;
@@ -45,14 +28,6 @@ export function buildSoundboardRows(clips: soundboardStore.SoundboardClip[]): Ac
     rows.push(row);
   }
   return rows;
-}
-
-function resolveExtension(attachment: { name: string; contentType: string | null }): string | null {
-  const fromName = path.extname(attachment.name).toLowerCase();
-  if (ALLOWED_EXTENSIONS.has(fromName)) return fromName;
-
-  const fromMime = attachment.contentType ? EXTENSION_BY_MIME[attachment.contentType.toLowerCase()] : undefined;
-  return fromMime ?? null;
 }
 
 const command: Command = {
@@ -85,77 +60,54 @@ const command: Command = {
     .addSubcommand((sub) => sub.setName('list').setDescription('List all saved soundboard clips'))
     .addSubcommand((sub) =>
       sub.setName('post').setDescription('Post (or refresh) the soundboard buttons in this channel')
-    ),
+    )
+    .addSubcommand((sub) => sub.setName('open').setDescription('Open the soundboard Activity to upload and play clips')),
 
   async execute(interaction) {
     if (!interaction.guild) return;
     const guildId = interaction.guild.id;
     const sub = interaction.options.getSubcommand();
 
+    if (sub === 'open') {
+      if (!config.clientSecret) {
+        await interaction.reply({ content: "The soundboard Activity isn't set up on this bot.", ephemeral: true });
+        return;
+      }
+      await interaction.launchActivity();
+      return;
+    }
+
     if (sub === 'add') {
       const rawName = interaction.options.getString('name', true).trim();
       const attachment = interaction.options.getAttachment('sound', true);
 
-      if (!rawName) {
-        await interaction.reply({ content: 'The name cannot be empty.', ephemeral: true });
-        return;
-      }
-
-      const extension = resolveExtension(attachment);
-      if (!extension) {
-        await interaction.reply({
-          content: 'That doesn\'t look like a supported audio file. Try mp3, ogg, wav, m4a, flac, opus, or webm.',
-          ephemeral: true,
-        });
-        return;
-      }
-
-      if (attachment.size > config.soundboardMaxFileSizeBytes) {
-        const maxMb = (config.soundboardMaxFileSizeBytes / (1024 * 1024)).toFixed(1);
-        await interaction.reply({ content: `That file is too large. Max size is ${maxMb}MB.`, ephemeral: true });
-        return;
-      }
-
-      const name = rawName.toLowerCase();
-      const existing = soundboardStore.getClips(guildId);
-      if (!existing.some((clip) => clip.name === name) && existing.length >= config.soundboardMaxClips) {
-        await interaction.reply({
-          content: `This server already has the max of ${config.soundboardMaxClips} soundboard clips. Remove one first.`,
-          ephemeral: true,
-        });
+      try {
+        assertCanSave(guildId, rawName, attachment.size);
+      } catch (err) {
+        if (!(err instanceof SoundboardError)) throw err;
+        await interaction.reply({ content: err.message, ephemeral: true });
         return;
       }
 
       await interaction.deferReply({ ephemeral: true });
 
-      const dir = soundboardStore.clipsDir(guildId);
-      fs.mkdirSync(dir, { recursive: true });
-      const fileName = `${name.replace(/[^a-z0-9_-]/g, '_')}-${Date.now()}${extension}`;
-      const filePath = path.join(dir, fileName);
-
+      let data: Buffer;
       try {
         const response = await fetch(attachment.url);
-        if (!response.ok || !response.body) {
-          throw new Error(`Download failed with status ${response.status}`);
-        }
-        const buffer = Buffer.from(await response.arrayBuffer());
-        fs.writeFileSync(filePath, buffer);
+        if (!response.ok) throw new Error(`Download failed with status ${response.status}`);
+        data = Buffer.from(await response.arrayBuffer());
       } catch (err) {
-        console.error(`Failed to download soundboard attachment for ${guildId}/${name}:`, err);
+        console.error(`Failed to download soundboard attachment for ${guildId}/${rawName}:`, err);
         await interaction.editReply('Could not download that file. Please try again.');
         return;
       }
 
-      const replacedFileName = soundboardStore.upsertClip(guildId, {
-        name,
-        displayName: rawName.slice(0, 80),
-        fileName,
-        addedBy: interaction.user.id,
-        addedAt: Date.now(),
-      });
-
-      if (replacedFileName) {
-        fs.rm(path.join(dir, replacedFileName), { force: true }, () => {});
+      try {
+        await saveClip(guildId, rawName, data, interaction.user.id);
+      } catch (err) {
+        if (!(err instanceof SoundboardError)) throw err;
+        await interaction.editReply(err.message);
+        return;
       }
 
       await interaction.editReply(
@@ -166,14 +118,12 @@ const command: Command = {
 
     if (sub === 'remove') {
       const name = interaction.options.getString('name', true).trim();
-      const removed = soundboardStore.removeClip(guildId, name);
+      const removed = deleteClip(guildId, name);
 
       if (!removed) {
         await interaction.reply({ content: `No soundboard clip named **${name}**.`, ephemeral: true });
         return;
       }
-
-      fs.rm(soundboardStore.clipFilePath(guildId, removed), { force: true }, () => {});
 
       await interaction.reply(
         `Removed **${removed.displayName}** from the soundboard. Run \`/soundboard post\` to refresh the buttons.`

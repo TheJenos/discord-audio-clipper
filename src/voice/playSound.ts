@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import {
+  AudioPlayer,
   AudioPlayerStatus,
   NoSubscriberBehavior,
   PlayerSubscription,
@@ -7,6 +8,14 @@ import {
   createAudioPlayer,
   createAudioResource,
 } from '@discordjs/voice';
+
+// The player currently going in each guild, so it can be stopped early.
+const activePlayers = new Map<string, AudioPlayer>();
+
+/** Cuts off whatever playSoundFile is playing in this guild, if anything. */
+export function stopSound(guildId: string): void {
+  activePlayers.get(guildId)?.stop(true);
+}
 
 /**
  * Plays an arbitrary audio file (mp3, ogg, wav, ...) into a voice connection.
@@ -19,6 +28,7 @@ import {
  * second clip while one is still going cuts the first one off.
  */
 export function playSoundFile(connection: VoiceConnection, filePath: string): Promise<void> {
+  const { guildId } = connection.joinConfig;
   return new Promise((resolve, reject) => {
     let subscription: PlayerSubscription | undefined;
     try {
@@ -27,8 +37,12 @@ export function playSoundFile(connection: VoiceConnection, filePath: string): Pr
 
       subscription = connection.subscribe(player);
       player.play(resource);
+      activePlayers.set(guildId, player);
 
-      const cleanup = () => subscription?.unsubscribe();
+      const cleanup = () => {
+        subscription?.unsubscribe();
+        if (activePlayers.get(guildId) === player) activePlayers.delete(guildId);
+      };
       player.once(AudioPlayerStatus.Idle, () => {
         cleanup();
         resolve();
