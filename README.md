@@ -40,6 +40,10 @@ troubleshooting, see **[docs/GUIDE.md](docs/GUIDE.md)**.
   keyword-spotting model — no account, API key, or per-use cost, but it
   needs a one-time setup step by whoever runs the bot — see
   [docs/GUIDE.md](docs/GUIDE.md#6-voiceclip-clip-that-setup).
+- `/soundboard` opens a Discord Activity where people upload sounds and play
+  them into their voice channel, several at once. It needs a free Firebase
+  project and a Netlify site — see
+  [docs/GUIDE.md](docs/GUIDE.md#13-soundboard-activity).
 
 ## Setup
 
@@ -51,7 +55,7 @@ troubleshooting, see **[docs/GUIDE.md](docs/GUIDE.md)**.
    scopes, and the **Connect** + **Speak** + **View Channel** permissions.
    Speak is used for the short "heard you" chime `/voiceclip` plays back —
    without it, everything else still works, you just lose that audio cue.
-3. Install dependencies:
+3. Install dependencies (Node 22 or newer):
    ```bash
    npm install
    ```
@@ -95,6 +99,7 @@ All settings live in `.env` (see `.env.example`):
 | `ASR_ENCODER_PATH`, `ASR_DECODER_PATH`, `ASR_TOKENS_PATH` | Paths to an offline sherpa-onnx Whisper model, for an optional second trigger check by transcription instead of keyword spotting | — |
 | `WAKE_WORD_PHRASES`      | Comma-separated trigger phrases the transcription check matches   | `please clip that` |
 | `VERBOSE` (or `--verbose`) | Logs every transcript the transcription check produces, not just ones that match a trigger phrase | off |
+| `FIREBASE_DATABASE_URL`, `FIREBASE_SERVICE_ACCOUNT_PATH` | The soundboard's Firebase database and key file, required for `/soundboard` | — |
 
 `/clip` accepts an optional `seconds` argument, capped at
 `RECORD_WINDOW_SECONDS`.

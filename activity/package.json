@@ -1,0 +1,22 @@
+{
+  "name": "discord-audio-clipper-activity",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The soundboard's Discord Activity: a static page that talks only to Firebase.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "typecheck": "tsc",
+    "build": "tsc && node build.mjs"
+  },
+  "dependencies": {
+    "@discord/embedded-app-sdk": "^2.5.0",
+    "firebase": "^13.5.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { EndBehaviorType, VoiceConnection, VoiceReceiver } from '@discordjs/voice';
+import { AudioReceiveStream, EndBehaviorType, VoiceConnection, VoiceReceiver } from '@discordjs/voice';
 import { opus as prismOpus } from 'prism-media';
 import { MixingRingBuffer, MAX_WINDOW_MS, SAMPLE_RATE, CHANNELS } from './ringBuffer';
 import { WakeWordEngine, createWakeWordEngine, isConfigured as isWakeWordConfigured } from './wakeWordEngine';
@@ -25,7 +25,8 @@ export class GuildRecording extends EventEmitter<GuildRecordingEvents> {
   readonly buffer: MixingRingBuffer;
 
   private readonly receiver: VoiceReceiver;
-  private readonly activeSubscriptions = new Set<string>();
+  private readonly activeSubscriptions = new Map<string, AudioReceiveStream>();
+  private paused = false;
   private readonly onSpeakingStart: (userId: string) => void;
 
   constructor(connection: VoiceConnection, guildId: string) {
@@ -41,12 +42,12 @@ export class GuildRecording extends EventEmitter<GuildRecordingEvents> {
   }
 
   private subscribeToUser(userId: string): void {
-    if (this.activeSubscriptions.has(userId)) return;
-    this.activeSubscriptions.add(userId);
+    if (this.paused || this.activeSubscriptions.has(userId)) return;
 
     const opusStream = this.receiver.subscribe(userId, {
       end: { behavior: EndBehaviorType.AfterSilence, duration: 100 },
     });
+    this.activeSubscriptions.set(userId, opusStream);
     const pcmStream = opusStream.pipe(
       new prismOpus.Decoder({ rate: SAMPLE_RATE, channels: CHANNELS, frameSize: 960 })
     );
@@ -54,16 +55,26 @@ export class GuildRecording extends EventEmitter<GuildRecordingEvents> {
     const detector = this.createWakeWordDetector(userId);
 
     pcmStream.on('data', (chunk: Buffer) => {
+      if (this.paused) return;
       this.buffer.mix(userId, chunk, Date.now());
       detector?.push(chunk);
     });
 
+    let cleanedUp = false;
     const cleanup = () => {
-      this.activeSubscriptions.delete(userId);
+      if (cleanedUp) return;
+      cleanedUp = true;
+      if (this.activeSubscriptions.get(userId) === opusStream) this.activeSubscriptions.delete(userId);
       this.buffer.endSpeaker(userId);
       detector?.destroy();
     };
     opusStream.on('end', cleanup);
+    opusStream.on('close', () => {
+      cleanup();
+      // Cut off rather than ended, which pipe() doesn't pass on. The decoder
+      // has to be freed by hand: only about 20 fit in memory at once.
+      if (!opusStream.readableEnded) pcmStream.destroy();
+    });
     opusStream.on('error', cleanup);
     pcmStream.on('error', cleanup);
   }
@@ -73,9 +84,23 @@ export class GuildRecording extends EventEmitter<GuildRecordingEvents> {
     return createWakeWordEngine(userId, (phrase) => this.emit('wakeword', { userId, phrase }));
   }
 
+  /**
+   * Stops listening without dropping what's been recorded, for while the bot
+   * is in a different channel. The gap reads back as silence.
+   */
+  pause(): void {
+    this.paused = true;
+    for (const stream of this.activeSubscriptions.values()) stream.destroy();
+    this.activeSubscriptions.clear();
+  }
+
+  resume(): void {
+    this.paused = false;
+  }
+
   destroy(): void {
     this.receiver.speaking.removeListener('start', this.onSpeakingStart);
-    this.activeSubscriptions.clear();
+    this.pause();
     this.removeAllListeners();
   }
 }

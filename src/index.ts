@@ -3,7 +3,9 @@ import { getVoiceConnection, getVoiceConnections } from '@discordjs/voice';
 import { config } from './config';
 import * as recorder from './voice/recorder';
 import { connectAndRecord } from './voice/connect';
+import * as channelVisits from './voice/channelVisits';
 import * as leaveGrace from './voice/leaveGrace';
+import { startPlayListener } from './soundboard/playListener';
 import * as settingsStore from './store/settingsStore';
 import type { Command } from './types';
 import joinCommand from './commands/join';
@@ -11,13 +13,21 @@ import leaveCommand from './commands/leave';
 import clipCommand from './commands/clip';
 import autojoinCommand from './commands/autojoin';
 import voiceclipCommand from './commands/voiceclip';
+import soundboardCommand from './commands/soundboard';
 
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
 });
 
 client.commands = new Collection<string, Command>();
-for (const command of [joinCommand, leaveCommand, clipCommand, autojoinCommand, voiceclipCommand]) {
+for (const command of [
+  joinCommand,
+  leaveCommand,
+  clipCommand,
+  autojoinCommand,
+  voiceclipCommand,
+  soundboardCommand,
+]) {
   client.commands.set(command.data.name, command);
 }
 
@@ -27,6 +37,7 @@ const DEV_AUTO_JOIN_CHANNEL_ID = '707093966490828813';
 
 client.once('clientReady', async (readyClient) => {
   console.log(`Logged in as ${readyClient.user.tag}`);
+  startPlayListener(readyClient);
 
   if (process.env.TS_NODE_DEV) {
     try {
@@ -79,7 +90,8 @@ client.on('interactionCreate', async (interaction) => {
 function scheduleAutoLeave(guild: Guild): void {
   leaveGrace.scheduleLeave(guild.id, config.leaveGraceSeconds * 1000, () => {
     const connection = getVoiceConnection(guild.id);
-    if (!connection) return;
+    // Away playing a sound elsewhere: this is checked again once it's back.
+    if (!connection || channelVisits.isVisiting(guild.id)) return;
 
     const channel = guild.members.me?.voice.channel;
     const humansRemaining = channel?.members.filter((m) => !m.user.bot).size ?? 0;
@@ -90,19 +102,26 @@ function scheduleAutoLeave(guild: Guild): void {
   });
 }
 
+function updateAutoLeave(guild: Guild): void {
+  const channel = guild.members.me?.voice.channel;
+  const humansRemaining = channel?.members.filter((m) => !m.user.bot).size ?? 0;
+
+  if (humansRemaining === 0) {
+    scheduleAutoLeave(guild);
+  } else {
+    leaveGrace.cancelScheduledLeave(guild.id);
+  }
+}
+
+// Its home channel may have emptied while the bot was playing a sound elsewhere.
+channelVisits.setOnReturn((channel) => updateAutoLeave(channel.guild));
+
 client.on('voiceStateUpdate', async (oldState, newState) => {
   const guild = newState.guild;
   const connection = getVoiceConnection(guild.id);
 
   if (connection) {
-    const channel = guild.members.me?.voice.channel;
-    const humansRemaining = channel?.members.filter((m) => !m.user.bot).size ?? 0;
-
-    if (humansRemaining === 0) {
-      scheduleAutoLeave(guild);
-    } else {
-      leaveGrace.cancelScheduledLeave(guild.id);
-    }
+    if (!channelVisits.isVisiting(guild.id)) updateAutoLeave(guild);
     return;
   }
 

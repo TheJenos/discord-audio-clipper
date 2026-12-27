@@ -66,4 +66,8 @@ export const config = {
     .split(',')
     .map((phrase) => phrase.trim())
     .filter(Boolean),
+  // The soundboard's Firebase Realtime Database, and the service account key
+  // file the bot signs in to it with. Leave either blank to turn it off.
+  firebaseDatabaseUrl: process.env.FIREBASE_DATABASE_URL || null,
+  firebaseServiceAccountPath: process.env.FIREBASE_SERVICE_ACCOUNT_PATH || null,
 };

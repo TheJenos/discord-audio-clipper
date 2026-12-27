@@ -1,5 +1,5 @@
 import { SlashCommandBuilder } from 'discord.js';
-import { connectAndRecord } from '../voice/connect';
+import { joinToStay } from '../voice/channelVisits';
 import type { Command } from '../types';
 
 const command: Command = {
@@ -24,7 +24,7 @@ const command: Command = {
     await interaction.deferReply();
 
     try {
-      await connectAndRecord(channel);
+      await joinToStay(channel);
     } catch {
       await interaction.editReply('Could not connect to the voice channel in time.');
       return;

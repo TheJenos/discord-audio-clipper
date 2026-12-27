@@ -1,0 +1,269 @@
+// The bot's side of the soundboard: real code, real database emulator, fake
+// Discord voice. Run through `npm test`.
+const os = require('node:os');
+const path = require('node:path');
+const fs = require('node:fs');
+const { test, before, after, beforeEach, afterEach } = require('node:test');
+const assert = require('node:assert/strict');
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'soundboard-test-'));
+Object.assign(process.env, {
+  DISCORD_TOKEN: 'x', CLIENT_ID: '1', DATA_DIR: path.join(tmp, 'data'), TEMP: tmp, TMP: tmp, TMPDIR: tmp,
+  FIREBASE_DATABASE_URL: 'http://127.0.0.1:9000?ns=soundboard-bot-test', FIREBASE_SERVICE_ACCOUNT_PATH: '',
+  DOTENV_CONFIG_PATH: path.join(tmp, 'none'),
+});
+const { connections, settings, sleep, makeGuild, guilds } = require('./fakeDiscord');
+const { getSoundboardDatabase } = require('../dist/soundboard/firebase');
+const { startPlayListener } = require('../dist/soundboard/playListener');
+const { sweep } = require('../dist/soundboard/clipCache');
+const visits = require('../dist/voice/channelVisits');
+const recorder = require('../dist/voice/recorder');
+const { playClipNotification } = require('../dist/voice/notifySound');
+
+const db = getSoundboardDatabase();
+const client = { guilds: { cache: guilds }, on() {} };
+let nextGuild = 100000;
+let guild;
+let returned;
+
+function wav(frequency, seconds, amplitude = 6000) {
+  const samples = Math.round(48000 * seconds);
+  const file = Buffer.alloc(44 + samples * 2);
+  file.write('RIFF', 0); file.writeUInt32LE(36 + samples * 2, 4); file.write('WAVEfmt ', 8);
+  file.writeUInt32LE(16, 16); file.writeUInt16LE(1, 20); file.writeUInt16LE(1, 22);
+  file.writeUInt32LE(48000, 24); file.writeUInt32LE(96000, 28); file.writeUInt16LE(2, 32); file.writeUInt16LE(16, 34);
+  file.write('data', 36); file.writeUInt32LE(samples * 2, 40);
+  for (let i = 0; i < samples; i++) file.writeInt16LE(Math.round(amplitude * Math.sin((2 * Math.PI * frequency * i) / 48000)), 44 + i * 2);
+  return file;
+}
+
+/** Strength of one frequency in what a channel heard (Goertzel), as a sine amplitude. */
+function strength(channel, frequency, fromFrame = 0, frames = Infinity) {
+  const pcm = Buffer.concat(channel.heard.slice(fromFrame, fromFrame + frames));
+  const count = pcm.length / 4;
+  let re = 0, im = 0;
+  for (let i = 0; i < count; i++) {
+    const value = pcm.readInt16LE(i * 4), angle = (2 * Math.PI * frequency * i) / 48000;
+    re += value * Math.cos(angle); im -= value * Math.sin(angle);
+  }
+  return (2 * Math.hypot(re, im)) / count;
+}
+
+async function until(condition, what, ms = 5000) {
+  const deadline = Date.now() + ms;
+  while (!(await condition())) {
+    if (Date.now() > deadline) assert.fail(`timed out: ${what}`);
+    await sleep(10);
+  }
+}
+
+const addClip = (id, data) =>
+  db.ref().update({
+    [`clips/${guild.id}/${id}`]: { name: id, seconds: 1, size: data.length, addedAt: Date.now() },
+    [`audio/${guild.id}/${id}`]: data.toString('base64'),
+  });
+const press = (clipId, channel, at = Date.now()) => db.ref(`plays/${guild.id}`).push({ clipId, channelId: channel.id, at });
+const cached = (id) => path.join(tmp, 'discord-soundboard', guild.id, `${id}.pcm`);
+const quiet = async (run) => {
+  const original = console.error; console.error = () => {};
+  try { await run(); } finally { console.error = original; }
+};
+
+before(() => visits.setOnReturn((channel) => returned.push(channel.name)));
+beforeEach(async () => {
+  guild = makeGuild(String(nextGuild++), ['A', 'B', 'C']);
+  returned = [];
+  settings.moves.length = 0; settings.failMovesTo.clear();
+  // Each test gets its own server, so listen to just that one.
+  startPlayListener({ ...client, guilds: { cache: new Map([[guild.id, guild]]) } });
+  await addClip('low', wav(450, 1));
+  await addClip('high', wav(1000, 1));
+});
+afterEach(() => {
+  visits.cancelVisits(guild.id);
+  recorder.stopRecording(guild.id);
+  connections.get(guild.id)?.destroy();
+});
+after(() => { fs.rmSync(tmp, { recursive: true, force: true }); setTimeout(() => process.exit(), 50); });
+
+test('joins when in no channel, plays, stays and records', async () => {
+  const request = await press('low', guild.A);
+  await until(() => guild.A.heard.length > 45, 'audio in A');
+  assert.equal((await request.get()).exists(), false, 'request is cleared');
+  await sleep(400);
+  assert.equal(connections.get(guild.id)?.channel, guild.A);
+  assert.ok(recorder.getRecording(guild.id));
+  assert.ok(strength(guild.A, 450) > 4000);
+});
+
+test('joining downloads every clip, new uploads follow, deletions are removed', async () => {
+  await visits.joinToStay(guild.A);
+  await until(() => fs.existsSync(cached('low')) && fs.existsSync(cached('high')), 'pre-download');
+  await addClip('late', wav(500, 0.2));
+  await until(() => fs.existsSync(cached('late')), 'late upload');
+  await db.ref().update({ [`clips/${guild.id}/late`]: null, [`audio/${guild.id}/late`]: null });
+  await until(() => !fs.existsSync(cached('late')), 'removal');
+  // A cached clip needs no download: it still plays with its audio gone from Firebase.
+  await db.ref(`audio/${guild.id}/low`).remove();
+  await press('low', guild.A);
+  await until(() => guild.A.heard.length > 20, 'cached play');
+});
+
+test('different sounds and repeated presses mix together', async () => {
+  await visits.joinToStay(guild.A);
+  await until(() => fs.existsSync(cached('low')) && fs.existsSync(cached('high')), 'pre-download');
+  await Promise.all([press('low', guild.A), press('high', guild.A), press('low', guild.A)]);
+  await until(() => guild.A.heard.length > 0, 'start');
+  await sleep(1500);
+  // One second of sound, not three: they overlapped instead of queueing.
+  assert.ok(guild.A.heard.length < 70, `${guild.A.heard.length} frames`);
+  assert.ok(strength(guild.A, 1000, 10, 30) > 4000, 'high is there');
+  assert.ok(strength(guild.A, 450, 10, 30) > 6000, 'low is there, more than once');
+});
+
+test('a sound pressed mid-play is heard right away, and the chime does not cut it off', async () => {
+  await visits.joinToStay(guild.A);
+  await until(() => fs.existsSync(cached('low')) && fs.existsSync(cached('high')), 'pre-download');
+  await press('low', guild.A);
+  await until(() => guild.A.heard.length > 10, 'low playing');
+  playClipNotification(connections.get(guild.id));
+  const pressedAt = guild.A.heard.length;
+  await press('high', guild.A);
+  await until(() => guild.A.heard.length >= pressedAt + 25, 'more audio');
+  assert.ok(strength(guild.A, 1000, pressedAt + 10, 15) > 3500, 'high within 200ms');
+  assert.ok(strength(guild.A, 450, pressedAt + 10, 15) > 3500, 'low still going');
+});
+
+test('loud overlaps are turned down, not clipped', async () => {
+  await addClip('loud', wav(300, 0.6, 30000));
+  await visits.joinToStay(guild.A);
+  await until(() => fs.existsSync(cached('loud')), 'pre-download');
+  await Promise.all(Array.from({ length: 6 }, () => press('loud', guild.A)));
+  await until(() => guild.A.heard.length > 25, 'audio');
+  // Clipping a sine adds odd harmonics.
+  assert.ok(strength(guild.A, 300, 8, 15) > 20000);
+  assert.ok(strength(guild.A, 900, 8, 15) < 1000, `third harmonic ${strength(guild.A, 900, 8, 15)}`);
+});
+
+test('visits another channel after current sounds finish, then goes home', async () => {
+  await visits.joinToStay(guild.A);
+  const recording = recorder.getRecording(guild.id);
+  await until(() => fs.existsSync(cached('low')) && fs.existsSync(cached('high')), 'pre-download');
+  await press('low', guild.A);
+  await until(() => guild.A.heard.length > 5, 'A playing');
+  await Promise.all([press('high', guild.B), press('low', guild.B)]);
+  await until(() => guild.B.heard.length > 10, 'B playing');
+  assert.ok(guild.A.heard.length >= 48, `A finished (${guild.A.heard.length})`);
+  assert.equal(visits.isVisiting(guild.id), true);
+
+  // Someone talks in B: it must not reach A's recording.
+  let mixedIn = 0;
+  recording.buffer.mix = () => { mixedIn++; };
+  const connection = connections.get(guild.id);
+  connection.lastReceiveStream = null;
+  connection.receiver.speaking.emit('start', 'someone-in-b');
+  assert.equal(connection.lastReceiveStream, null, 'not even subscribed');
+
+  await until(() => returned.length > 0, 'return', 8000);
+  assert.deepEqual(settings.moves, [guild.A.id, guild.B.id, guild.A.id]);
+  assert.deepEqual(returned, ['A']);
+  assert.ok(guild.B.heard.length < 70, 'both B sounds played together');
+  assert.equal(mixedIn, 0);
+  assert.equal(recorder.getRecording(guild.id), recording, 'same recording kept');
+  connection.receiver.speaking.emit('start', 'someone-in-a');
+  assert.ok(connection.lastReceiveStream, 'recording again at home');
+});
+
+test('goes straight from one visited channel to the next', async () => {
+  await visits.joinToStay(guild.A);
+  await press('low', guild.B);
+  await press('high', guild.C);
+  await until(() => returned.length > 0, 'return', 9000);
+  assert.deepEqual(settings.moves, [guild.A.id, guild.B.id, guild.C.id, guild.A.id]);
+});
+
+test('people talking through many visits do not use up audio memory', async () => {
+  await visits.joinToStay(guild.A);
+  const recording = recorder.getRecording(guild.id);
+  for (let i = 0; i < 60; i++) {
+    connections.get(guild.id).receiver.speaking.emit('start', `person-${i}`);
+    recording.pause();
+    await sleep(5);
+    recording.resume();
+  }
+  await press('low', guild.A);
+  await until(() => guild.A.heard.length > 5, 'audio');
+});
+
+test('/leave mid-visit stays gone', async () => {
+  await visits.joinToStay(guild.A);
+  await press('low', guild.B);
+  await until(() => guild.B.heard.length > 5, 'B playing');
+  visits.cancelVisits(guild.id);
+  recorder.stopRecording(guild.id);
+  connections.get(guild.id).destroy();
+  await sleep(1500);
+  assert.equal(connections.has(guild.id), false);
+  assert.equal(visits.isVisiting(guild.id), false);
+  await press('low', guild.C);
+  await until(() => guild.C.heard.length > 5, 'still usable afterwards');
+});
+
+test('/join mid-visit replaces the way home', async () => {
+  await visits.joinToStay(guild.A);
+  const before = recorder.getRecording(guild.id);
+  await press('low', guild.B);
+  await until(() => guild.B.heard.length > 5, 'B playing');
+  await visits.joinToStay(guild.C);
+  assert.equal(connections.get(guild.id).channel, guild.C);
+  assert.equal(visits.isVisiting(guild.id), false);
+  assert.notEqual(recorder.getRecording(guild.id), before);
+});
+
+test('a failed move goes home and reports why', { timeout: 40000 }, () => quiet(async () => {
+  await visits.joinToStay(guild.A);
+  settings.failMovesTo.add(guild.B.id);
+  const request = await press('low', guild.B);
+  await until(async () => (await request.get()).val()?.error, 'error note', 20000);
+  assert.match((await request.get()).val().error, /connect/);
+  await until(() => returned.length > 0, 'home');
+  assert.equal(connections.get(guild.id).joinConfig.channelId, guild.A.id);
+}));
+
+test('refuses bad requests and says why', () => quiet(async () => {
+  await visits.joinToStay(guild.A);
+  await addClip('junk', Buffer.from('this is not audio'));
+  await addClip('playlist', Buffer.from(`#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n${path.join(tmp, 'x.wav')}\n#EXT-X-ENDLIST\n`));
+  guild.C.humans = 0;
+  const cases = [
+    [await press('junk', guild.A), /loaded/],
+    [await press('playlist', guild.A), /loaded/],
+    [await press('../../escape', guild.A), /loaded/],
+    [await press('low', guild.C), /Join the voice channel/],
+    [await press('low', { id: '999999' }), /from a voice channel/],
+    [await press('junk', guild.B), /loaded/],
+  ];
+  for (const [request, message] of cases) {
+    await until(async () => message.test((await request.get()).val()?.error ?? ''), String(message));
+  }
+  const stale = await press('low', guild.A, Date.now() - 20000);
+  await until(async () => !(await stale.get()).exists(), 'stale request cleared');
+  await sleep(300);
+  assert.equal(guild.A.heard.length, 0);
+  assert.deepEqual(settings.moves, [guild.A.id], 'never left for a broken clip');
+}));
+
+test('files unused for a day are deleted, and playing keeps them', async () => {
+  await visits.joinToStay(guild.A);
+  await until(() => fs.existsSync(cached('low')) && fs.existsSync(cached('high')), 'pre-download');
+  const old = new Date(Date.now() - 25 * 3600 * 1000);
+  fs.utimesSync(cached('low'), old, old);
+  fs.utimesSync(cached('high'), old, old);
+  await press('low', guild.A);
+  await until(() => guild.A.heard.length > 5, 'playing');
+  await sweep();
+  assert.equal(fs.existsSync(cached('low')), true);
+  assert.equal(fs.existsSync(cached('high')), false);
+  await press('high', guild.A);
+  await until(() => fs.existsSync(cached('high')), 'downloaded again');
+});

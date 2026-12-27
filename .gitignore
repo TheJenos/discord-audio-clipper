@@ -5,3 +5,6 @@ dist/
 tmp/
 data/
 .venv/
+*service-account*.json
+.firebase/
+*-debug.log

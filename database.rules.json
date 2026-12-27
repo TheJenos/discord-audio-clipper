@@ -1,0 +1,44 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "clips": {
+      "$guild": {
+        ".read": "auth != null",
+        "$clip": {
+          // A clip and its audio are always created together and deleted together.
+          ".write": "auth != null && (newData.exists() ? (!data.exists() && newData.parent().parent().parent().child('audio').child($guild).child($clip).exists()) : !newData.parent().parent().parent().child('audio').child($guild).child($clip).exists())",
+          ".validate": "$guild.matches(/^[0-9]{5,25}$/) && $clip.matches(/^[A-Za-z0-9_-]{1,64}$/) && newData.hasChildren(['name', 'seconds', 'size', 'addedAt'])",
+          "name": { ".validate": "newData.isString() && newData.val().length <= 60 && newData.val().matches(/[^ ]/)" },
+          "seconds": { ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= 60" },
+          "size": { ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= 2097152" },
+          "addedAt": { ".validate": "newData.val() === now" },
+          "$other": { ".validate": false }
+        }
+      }
+    },
+    "audio": {
+      "$guild": {
+        "$clip": {
+          ".read": "auth != null",
+          ".write": "auth != null && (newData.exists() ? (!data.exists() && newData.parent().parent().parent().child('clips').child($guild).child($clip).exists()) : !newData.parent().parent().parent().child('clips').child($guild).child($clip).exists())",
+          // Base64 of at most 2 MB.
+          ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 2796204"
+        }
+      }
+    },
+    "plays": {
+      "$guild": {
+        "$play": {
+          ".read": "auth != null",
+          ".write": "auth != null && !data.exists() && newData.exists()",
+          ".validate": "newData.hasChildren(['clipId', 'channelId', 'at'])",
+          "clipId": { ".validate": "newData.isString() && root.child('clips').child($guild).child(newData.val()).exists()" },
+          "channelId": { ".validate": "newData.isString() && newData.val().matches(/^[0-9]{5,25}$/)" },
+          "at": { ".validate": "newData.val() === now" },
+          "$other": { ".validate": false }
+        }
+      }
+    }
+  }
+}

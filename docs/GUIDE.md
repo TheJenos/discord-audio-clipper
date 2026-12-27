@@ -18,6 +18,7 @@ how to run it in production, and how to debug it when something goes wrong.
 10. [Running in production](#10-running-in-production)
 11. [Troubleshooting](#11-troubleshooting)
 12. [Project layout / extending the bot](#12-project-layout--extending-the-bot)
+13. [Soundboard Activity](#13-soundboard-activity)
 
 ---
 
@@ -135,8 +136,11 @@ flowchart TB
   triggered it and which phrase they said - to the configured channel (or
   the voice channel's own chat).
 - **`voice/notifySound.ts`** plays a short pre-rendered chime
-  (`assets/clip-notify.pcm`) into the voice channel via a throwaway
-  `AudioPlayer` — the only place the bot outputs audio.
+  (`assets/clip-notify.pcm`) into the voice channel.
+- **`voice/mixPlayer.ts`** is the only place the bot outputs audio: it mixes
+  the chime and any soundboard sounds into one stream per connection.
+- **`voice/channelVisits.ts`** and **`soundboard/`** play sounds from the
+  soundboard Activity (see [§13](#13-soundboard-activity)).
 - **`voice/leaveGrace.ts`** holds the per-guild "about to leave" timers used
   by auto-leave (see [§4](#4-auto-join-auto-leave-and-the-leave-grace-period)).
 - **`store/settingsStore.ts`** is the only piece of state that outlives a
@@ -262,6 +266,10 @@ stateDiagram-v2
 
 `/leave` bypasses all of this: it cancels any pending scheduled leave and
 destroys the connection immediately.
+
+While the bot is briefly in another channel to play a soundboard sound, none
+of this applies to that channel. When it gets back, it checks whether its own
+channel has emptied.
 
 ## 5. Settings persistence
 
@@ -574,6 +582,8 @@ these.
 | `ASR_TOKENS_PATH`        |          | —         | Path to the Whisper model's tokens file. |
 | `WAKE_WORD_PHRASES`      |          | `please clip that` | Comma-separated trigger phrases the transcription check matches against a lowercased, punctuation-stripped transcript. |
 | `VERBOSE` (or the `--verbose` CLI flag, e.g. `npm start -- --verbose`) |  | off | Logs every transcript the transcription check produces via `debugLog` (`src/log.ts`), not just the ones that match a trigger phrase - noisy, for debugging missed/garbled phrases. Detections and errors always log regardless. |
+| `FIREBASE_DATABASE_URL`  |          | —         | Address of the soundboard's Realtime Database. The soundboard is off unless this and the next are set — see [§13](#13-soundboard-activity). |
+| `FIREBASE_SERVICE_ACCOUNT_PATH` |   | —         | Path to the Firebase service account key file the bot signs in with. |
 
 ## 9. Command reference
 
@@ -634,6 +644,12 @@ and [§6](#6-voiceclip-clip-that-setup)):
 | `/voiceclip status` | Shows on/off state, the destination channel, and whether the bot has a wake-word engine configured at all. |
 | `/voiceclip channel set <channel>` | Posts future "please clip that" clips to this text channel instead of the voice chat. |
 | `/voiceclip channel clear` | Goes back to posting in whichever voice channel's own chat the phrase was said in. |
+
+### `/soundboard`
+
+Opens the soundboard Activity, where sounds are uploaded, previewed, played
+and deleted (see [§13](#13-soundboard-activity)). Replies that it isn't set up
+if the bot has no Firebase settings.
 
 ## 10. Running in production
 
@@ -797,6 +813,16 @@ same two permissions. `/voiceclip channel clear` switches back to
 voice-chat-only if you'd rather not chase down a separate channel's
 permissions.
 
+**The soundboard says "The bot isn't answering."**
+The bot didn't pick the press up within 5 seconds. Check it's running and that
+its log says `Soundboard is listening for plays from the Activity.` If it says
+the soundboard is off, check the two `FIREBASE_*` settings.
+
+**The soundboard stays on "Connecting…" or can't sign in.**
+Usually a URL mapping in the Developer Portal is missing or misspelled, or
+anonymous sign-in isn't on. See steps 2 and 5 in
+[§13](#13-soundboard-activity).
+
 ## 12. Project layout / extending the bot
 
 ```
@@ -811,6 +837,7 @@ src/
     clip.ts
     autojoin.ts
     voiceclip.ts
+    soundboard.ts           opens the soundboard Activity
   voice/
     connect.ts             shared "join channel + start recording" helper
     recorder.ts             GuildRecording: per-guild subscription lifecycle
@@ -820,10 +847,21 @@ src/
     wakeClip.ts              turns a wake-word detection into a posted clip
     notifySound.ts           plays the "heard you" chime into the voice channel
     leaveGrace.ts            debounce timers for auto-leave
+    mixPlayer.ts             mixes everything the bot plays into one stream
+    channelVisits.ts         joins, visits and returns for soundboard sounds
+  soundboard/
+    firebase.ts              the database connection
+    playListener.ts          picks up play requests
+    clipCache.ts             downloads clips to the temp folder
+    decodeAudio.ts           ffmpeg decode of uploaded files
   store/
     settingsStore.ts         JSON-backed per-guild settings
 assets/
   clip-notify.pcm            confirmation chime (raw 48kHz/stereo/16-bit PCM)
+activity/                    the soundboard Activity, a separate package
+test/                        rules and soundboard tests (npm test)
+database.rules.json          who can read and write what in Firebase
+firebase.json, netlify.toml  deployment settings
 ```
 
 **Adding a new slash command:** create `src/commands/yourcommand.ts`
@@ -881,3 +919,105 @@ when each fade starts and how long it takes; nudge `frequency` for pitch,
 for overall loudness (peak ≈ -32dB / RMS ≈ -40dB at that setting — check
 with `ffmpeg -f s16le -ar 48000 -ac 2 -i assets/clip-notify.pcm -af astats
 -f null -` after changing it).
+
+## 13. Soundboard Activity
+
+A Discord Activity where anyone in a voice channel can upload sounds and
+play them into the call. It's off until it's set up; the rest of the bot
+doesn't need it.
+
+### How it fits together
+
+The Activity (`activity/`, a static page) and the bot never talk to each
+other. A Firebase Realtime Database is the only link:
+
+| Path | Content | Written by |
+|---|---|---|
+| `clips/<server>/<clip>` | `name`, `seconds`, `size`, `addedAt` | Activity |
+| `audio/<server>/<clip>` | The file, as base64. Kept apart so listing clips stays small. | Activity, together with `clips` |
+| `plays/<server>/<play>` | `clipId`, `channelId`, `at` | Activity. The bot removes it when it picks it up, or briefly puts an `error` there. |
+
+`database.rules.json` enforces that shape and the limits (2 MB and 60 seconds
+per clip).
+
+What the bot does with a press (`src/soundboard/`, `voice/channelVisits.ts`,
+`voice/mixPlayer.ts`):
+
+- **Not in a channel:** joins the one it was pressed in, plays, then stays
+  and records, as after `/join`.
+- **In that channel:** mixes the sound into whatever is already playing.
+  Nothing queues, and pressing twice plays it twice at once.
+- **In another channel of the same server:** lets the current sounds finish,
+  moves over, plays, and goes back. Recording pauses meanwhile, so the other
+  channel is never in a `/clip`; the gap is silent.
+- It ignores requests more than 15 seconds old, and ones for a channel with
+  nobody in it.
+
+When the bot joins a channel it downloads all of that server's clips to
+`discord-soundboard/` in the OS temp folder, so sounds start without a wait.
+Files not downloaded or played for a day are deleted, and fetched again if
+they're needed.
+
+### Setup
+
+You need Node 22 or newer, and the Firebase CLI (`npm install -g
+firebase-tools`, then `firebase login`). The free Firebase (Spark) plan is
+enough, with no card.
+
+1. **Firebase project.** In the [Firebase console](https://console.firebase.google.com),
+   create a project, then under **Realtime Database** choose **Create
+   Database**. Pick the location closest to you (it can't be changed later)
+   and **locked mode**. Under **Project settings → General → Your apps**, add
+   a web app.
+2. **Rules and sign-in.** Put your project ID in `.firebaserc`, then:
+   ```bash
+   firebase deploy --only database,auth
+   ```
+3. **The bot's key.** Under **Project settings → Service accounts**, choose
+   **Generate new private key**. Keep the file out of git: it gives full
+   access to the project. In the bot's `.env`, set
+   `FIREBASE_SERVICE_ACCOUNT_PATH` to the file and `FIREBASE_DATABASE_URL` to
+   the database's address.
+4. **Netlify.** Create a site from this repository. `netlify.toml` already has
+   the build settings. Add these environment variables, then deploy:
+
+   | Variable | Value |
+   |---|---|
+   | `DISCORD_CLIENT_ID` | The same as the bot's `CLIENT_ID` |
+   | `FIREBASE_API_KEY`, `FIREBASE_PROJECT_ID`, `FIREBASE_APP_ID` | From the web app's config |
+   | `FIREBASE_DATABASE_URL` | The same as the bot's |
+
+   These are all public values. If Netlify's secret scanning (paid plans)
+   stops the build over the API key, set
+   `SECRETS_SCAN_SMART_DETECTION_OMIT_VALUES` to that key.
+5. **Discord.** In the [Developer Portal](https://discord.com/developers/applications),
+   open your application's **Activities → Settings** and enable Activities.
+   Then under **Activities → URL Mappings** add:
+
+   | Prefix | Target |
+   |---|---|
+   | `/` | `your-site.netlify.app` |
+   | `/googleapis/{sub}` | `{sub}.googleapis.com` |
+   | `/firebase/{sub}` | `{sub}.<region>.firebasedatabase.app` |
+
+   `<region>` is in your database's address, for example `asia-southeast1`. If
+   the portal asks for an OAuth2 redirect, `https://127.0.0.1` will do; the
+   Activity doesn't use it.
+6. **Restart the bot** and run `npm run deploy-commands`. Join a voice channel
+   and use `/soundboard`, or pick the app from the Activities menu.
+
+### Limits
+
+- **Access is weakly protected.** The Activity signs in anonymously, so
+  someone who takes the public Firebase config out of the page and knows a
+  server's ID could add, delete or play that server's clips. The bot's checks
+  limit that but don't prevent it.
+- **The free plan** stores 1 GB and allows 360 MB of downloads a day.
+  Previews and the bot's downloads both count.
+
+### Testing
+
+`npm test` runs the database rules and the bot's side against the Firebase
+emulator (needs Java), with a stand-in for Discord's voice connection. To try
+the page without Discord, build it with `FIREBASE_EMULATORS=true`, serve
+`activity/dist`, and add `?guild=<id>&channel=<id>` to the address.
