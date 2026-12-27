@@ -1,5 +1,6 @@
-import type { Guild, Role } from 'discord.js';
+import type { Guild, GuildMember, Role } from 'discord.js';
 import * as settingsStore from '../store/settingsStore';
+import { findMember } from './people';
 
 // The role that lets someone add, change and remove soundboard sounds. It
 // carries no Discord permissions of its own.
@@ -29,13 +30,32 @@ export function ensureManagerRole(guild: Guild): Promise<{ role: Role; created: 
 
 async function findOrCreate(guild: Guild): Promise<{ role: Role; created: boolean }> {
   const existing = findManagerRole(guild);
-  const role =
-    existing ??
-    (await guild.roles.create({
-      name: MANAGER_ROLE_NAME,
-      permissions: [],
-      reason: 'Lets people add, change and remove soundboard sounds',
-    }));
+  const role = existing ?? (await createManagerRole(guild));
   settingsStore.setSoundboardRole(guild.id, role.id);
   return { role, created: !existing };
+}
+
+function createManagerRole(guild: Guild): Promise<Role> {
+  return guild.roles.create({
+    name: MANAGER_ROLE_NAME,
+    permissions: [],
+    reason: 'Lets people add, change and remove soundboard sounds',
+  });
+}
+
+/**
+ * Gives someone the manager role, creating it if needed. Null if they aren't in
+ * the server. Doesn't save the role's ID: this runs outside the bot, which
+ * keeps the settings in memory, and finds a new role by its name.
+ */
+export async function giveManagerRole(
+  guild: Guild,
+  userId: string
+): Promise<{ member: GuildMember; role: Role; alreadyHad: boolean } | null> {
+  const member = await findMember(guild, userId, true);
+  if (!member) return null;
+  const role = findManagerRole(guild) ?? (await createManagerRole(guild));
+  const alreadyHad = member.roles.cache.has(role.id);
+  if (!alreadyHad) await member.roles.add(role, 'Given with npm run give-role');
+  return { member, role, alreadyHad };
 }

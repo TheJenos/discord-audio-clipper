@@ -106,7 +106,10 @@ function makeGuild(id, channelNames) {
       fetch: async ({ user }) => {
         if (!guild.memberRoles.has(user)) throw Object.assign(new Error('Unknown Member'), { code: 10007 });
         return {
-          displayName: `Nick ${user}`, user: { username: `user${user}` }, roles: { cache: new Set(guild.memberRoles.get(user)) },
+          displayName: `Nick ${user}`, user: { username: `user${user}` }, roles: {
+            cache: new Set(guild.memberRoles.get(user)),
+            add: async (role) => { guild.memberRoles.get(user).push(role.id); },
+          },
         };
       },
     },

@@ -662,6 +662,18 @@ sounds. The bot creates it by itself when it joins a server, so this is for
 servers it was already in. Needs the bot to have **Manage Roles**. By default
 only members with **Manage Roles** can use the command.
 
+To give someone the role from the command line instead, build the bot and run:
+
+```bash
+npm run give-role <user ID> [server ID]
+```
+
+It creates the role if the server doesn't have it. The server ID is only needed
+if the bot is in more than one. Run it where the bot runs: if the role has been
+renamed, only the bot's own settings (`DATA_DIR`) say which one it is. The bot
+needs **Manage Roles**, and its own role has to be above this one. It can be
+running at the time.
+
 ## 10. Running in production
 
 The build output is plain Node — any process manager works. A minimal
@@ -849,6 +861,7 @@ src/
   types.ts                Command interface, discord.js Client augmentation
   index.ts                client wiring, interaction dispatch, voiceStateUpdate
   deploy-commands.ts      registers all commands' .data with Discord's API
+  give-role.ts            gives someone the soundboard's manager role
   commands/
     join.ts
     leave.ts

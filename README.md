@@ -46,7 +46,8 @@ troubleshooting, see **[docs/GUIDE.md](docs/GUIDE.md)**.
   voice channel, several at once, keep favourites at the top, and see who played
   what. Members with the **Soundboard Manager** role
   add, edit, reorder and delete them; the bot creates the role when it joins, or
-  with `/soundboard-role`. It needs a free Firebase
+  with `/soundboard-role`. `npm run give-role <user ID>` gives it to someone from
+  the command line. It needs a free Firebase
   project and a Netlify site — see
   [docs/GUIDE.md](docs/GUIDE.md#13-soundboard-activity).
 

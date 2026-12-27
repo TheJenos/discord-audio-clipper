@@ -3,7 +3,7 @@ import type { Database } from 'firebase-admin/database';
 
 // Who is behind an anonymous Firebase sign-in. accessListener.ts links them.
 
-const isSnowflake = (id: unknown): id is string => typeof id === 'string' && /^[0-9]{5,25}$/.test(id);
+export const isSnowflake = (id: unknown): id is string => typeof id === 'string' && /^[0-9]{5,25}$/.test(id);
 
 export async function getLinkedUser(database: Database, uid: string): Promise<string | null> {
   const userId: unknown = (await database.ref(`links/${uid}`).get()).val();

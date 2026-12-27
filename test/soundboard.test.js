@@ -299,7 +299,7 @@ test('files unused for a day are deleted, and playing keeps them', async () => {
 
 // --- Who may change sounds ---
 
-const { ensureManagerRole, MANAGER_ROLE_NAME } = require('../dist/soundboard/managerRole');
+const { ensureManagerRole, giveManagerRole, MANAGER_ROLE_NAME } = require('../dist/soundboard/managerRole');
 const settingsStore = require('../dist/store/settingsStore');
 
 /** Asks as the Activity would, and waits for the bot's answer. */
@@ -345,6 +345,22 @@ test('the manager role is created once, and found again after a rename or lost s
 
   guild.roles.cache.clear();
   assert.equal((await ensureManagerRole(guild)).created, true, 'made again after being deleted');
+});
+
+test('the manager role can be given by user ID, and is created if missing', async () => {
+  assert.equal(await giveManagerRole(guild, '111111'), null, 'not in the server');
+  assert.equal(guild.roles.cache.size, 0, 'nothing created for a wrong ID');
+
+  guild.memberRoles.set('111111', []);
+  const { role, alreadyHad } = await giveManagerRole(guild, '111111');
+  assert.equal(alreadyHad, false);
+  assert.equal(role.name, MANAGER_ROLE_NAME);
+  assert.deepEqual(guild.memberRoles.get('111111'), [role.id]);
+  assert.equal(settingsStore.getGuildSettings(guild.id).soundboardRoleId, null, "the bot's settings are left alone");
+
+  assert.equal((await giveManagerRole(guild, '111111')).alreadyHad, true);
+  assert.deepEqual(guild.memberRoles.get('111111'), [role.id]);
+  assert.equal(guild.roles.cache.size, 1);
 });
 
 test('only members with the role may change sounds', () => quiet(() => withDiscordSignIn(async (requests) => {
