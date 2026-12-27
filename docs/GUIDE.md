@@ -19,6 +19,7 @@ how to run it in production, and how to debug it when something goes wrong.
 11. [Troubleshooting](#11-troubleshooting)
 12. [Project layout / extending the bot](#12-project-layout--extending-the-bot)
 13. [Soundboard Activity](#13-soundboard-activity)
+13. [Soundboard Activity setup](#13-soundboard-activity-setup)
 
 ---
 
@@ -849,6 +850,12 @@ src/
   types.ts                Command interface, discord.js Client augmentation
   index.ts                client wiring, interaction dispatch, voiceStateUpdate
   deploy-commands.ts      registers all commands' .data with Discord's API
+  activity/
+    server.ts                the Activity's web server: page + JSON API
+    auth.ts                  works out which user and server a session belongs to
+  soundboard/
+    soundboard.ts            save/delete/play clips; shared by command, buttons, Activity
+    normalizeAudio.ts        validates uploads and re-encodes them to mp3
   commands/
     join.ts
     leave.ts
@@ -880,6 +887,8 @@ src/
     decodeAudio.ts           ffmpeg decode of uploaded files
   store/
     settingsStore.ts         JSON-backed per-guild settings
+    soundboardStore.ts       JSON-backed clip list; audio lives in data/soundboard/<guild>/
+activity/                  the Activity's page (bundled to dist/activity-ui/)
 assets/
   clip-notify.pcm            confirmation chime (raw 48kHz/stereo/16-bit PCM)
 activity/                    the soundboard Activity, a separate package

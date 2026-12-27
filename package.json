@@ -11,7 +11,7 @@
     "build": "tsc",
     "test": "tsc && firebase emulators:exec --only database --project demo-soundboard \"node --test test/rules.test.js test/soundboard.test.js\"",
     "start": "node dist/index.js",
-    "dev": "ts-node-dev --respawn --transpile-only src/index.ts --verbose",
+    "dev": "npm run build:activity && ts-node-dev --respawn --transpile-only src/index.ts --verbose",
     "deploy-commands": "node dist/deploy-commands.js",
     "deploy-commands:dev": "ts-node src/deploy-commands.ts",
     "setup-voiceclip": "bash scripts/setup-voiceclip.sh"
