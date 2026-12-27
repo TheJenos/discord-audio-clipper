@@ -1,6 +1,6 @@
 // Builds the static page into dist/. Settings come from the environment
 // (Netlify's site settings), or from activity/.env when building locally.
-import { cp, mkdir, rm } from 'node:fs/promises';
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { build } from 'esbuild';
@@ -35,5 +35,23 @@ await build({
   minify: true,
   define: { BUILD: JSON.stringify(settings) },
 });
-for (const file of ['index.html', 'privacy.html', 'terms.html', 'style.css']) await cp(path.join(here, file), path.join(out, file));
+for (const file of ['index.html', 'privacy.html', 'terms.html', 'style.css', 'logo.svg']) await cp(path.join(here, file), path.join(out, file));
+
+// The emoji picker's list, by group: [emoji, name, other words to search for].
+// Later emoji versions don't show on every device yet.
+const NEWEST_EMOJI = 15;
+const readData = async (name) =>
+  JSON.parse(await readFile(path.join(here, `node_modules/emojibase-data/en/${name}.json`), 'utf8'));
+const [emojis, { groups }] = await Promise.all([readData('data'), readData('messages')]);
+const list = groups
+  .filter(({ key }) => key !== 'component')
+  .map(({ message, order }) => [
+    message,
+    emojis
+      .filter(({ group, version }) => group === order && version <= NEWEST_EMOJI)
+      .sort((a, b) => a.order - b.order)
+      .map(({ emoji, label, tags = [] }) => [emoji, label.toLowerCase(), tags.join(' ').toLowerCase()]),
+  ]);
+await writeFile(path.join(out, 'emoji.json'), JSON.stringify(list));
+
 console.log(`Built the Activity${settings.emulators ? ' for the local emulators' : ''}.`);

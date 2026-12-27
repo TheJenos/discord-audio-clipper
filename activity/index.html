@@ -4,30 +4,80 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Soundboard</title>
-    <link rel="icon" href="data:," />
+    <link rel="icon" href="/logo.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/style.css" />
     <script type="module" src="/app.js"></script>
   </head>
   <body>
     <main>
       <header>
+        <img id="logo" src="/logo.svg" alt="" width="36" height="36" />
         <h1>Soundboard</h1>
+        <button id="open-history" type="button" class="secondary" hidden>History</button>
+        <button id="manage" type="button" class="secondary" hidden>Manage</button>
+        <input id="search" type="search" placeholder="Search sounds" aria-label="Search sounds" autocomplete="off" hidden />
       </header>
 
-      <form id="upload" hidden>
-        <label id="drop" class="drop">
-          <input id="file" type="file" accept="audio/*,.mp3,.ogg,.wav,.m4a,.flac,.opus,.webm" required />
-          <span id="file-label">Choose an audio file or drop it here</span>
-          <small>Up to 2 MB and 60 seconds</small>
-        </label>
-        <div class="row">
-          <input id="name" type="text" maxlength="60" placeholder="Clip name" aria-label="Clip name" autocomplete="off" required />
-          <button id="submit" type="submit">Upload</button>
-        </div>
-      </form>
+      <div id="tools" hidden>
+        <button id="add" type="button">Add sound</button>
+        <p id="hint"></p>
+      </div>
 
-      <p id="status" role="status" aria-live="polite">Connecting…</p>
+      <p id="notice" role="status">Connecting…</p>
       <ul id="clips"></ul>
     </main>
+
+    <p id="toast" role="status" aria-live="polite" hidden></p>
+
+    <dialog id="editor" aria-labelledby="editor-title">
+      <form id="editor-form" method="dialog" novalidate>
+        <h2 id="editor-title">Add sound</h2>
+
+        <div class="identity">
+          <button id="emoji" type="button" class="secondary" aria-expanded="false" aria-controls="picker"></button>
+          <input id="name" type="text" maxlength="60" placeholder="Name" aria-label="Name" autocomplete="off" />
+        </div>
+
+        <div id="picker" hidden>
+          <div class="row">
+            <input id="emoji-search" type="search" placeholder="Search emoji" aria-label="Search emoji" autocomplete="off" />
+            <button id="emoji-clear" type="button" class="secondary">Remove</button>
+          </div>
+          <div id="emoji-list"></div>
+        </div>
+
+        <label id="drop" class="drop">
+          <input id="file" type="file" accept="audio/*,.mp3,.ogg,.wav,.m4a,.flac,.opus,.webm" />
+          <span id="file-label"></span>
+          <small id="file-detail"></small>
+        </label>
+        <button id="listen" type="button" class="secondary">Listen</button>
+
+        <details id="log">
+          <summary>Changes to this sound</summary>
+          <ul id="log-list" class="entries"></ul>
+        </details>
+
+        <p id="editor-error" role="alert"></p>
+        <div class="buttons">
+          <button id="remove" type="button" class="danger">Delete</button>
+          <button id="cancel" type="button" class="secondary">Cancel</button>
+          <button id="save" type="submit">Save</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="history" aria-labelledby="history-title">
+      <div class="row">
+        <h2 id="history-title">History</h2>
+        <button id="history-close" type="button" class="secondary">Close</button>
+      </div>
+      <div id="history-tabs" class="row" role="group" aria-label="Show">
+        <button id="tab-plays" type="button" class="secondary">Played</button>
+        <button id="tab-changes" type="button" class="secondary">Changes</button>
+      </div>
+      <p id="history-notice" role="status"></p>
+      <ul id="history-list" class="entries"></ul>
+    </dialog>
   </body>
 </html>

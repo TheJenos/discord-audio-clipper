@@ -1,9 +1,11 @@
-import { Events } from 'discord.js';
 import type { Client, Guild } from 'discord.js';
 import type { DataSnapshot, Database } from 'firebase-admin/database';
 import { PlaybackError, playInChannel } from '../voice/channelVisits';
 import { loadClip, startSweeping } from './clipCache';
+import { startAccessListener } from './accessListener';
 import { getSoundboardDatabase } from './firebase';
+import { forEachGuild } from './forEachGuild';
+import { recordPlay, startTrimmingHistory } from './playHistory';
 
 // Listens for the Activity's play requests at plays/<guildId> and plays them.
 // A request disappears when it has been picked up, which is how the Activity
@@ -17,6 +19,8 @@ interface PlayRequest {
   clipId?: unknown;
   channelId?: unknown;
   at?: unknown;
+  /** The Firebase sign-in of whoever pressed it. The rules make sure it's theirs. */
+  uid?: unknown;
   error?: unknown;
 }
 
@@ -41,9 +45,7 @@ export function startPlayListener(client: Client<true>): void {
   let serverTimeOffset = 0;
   database.ref('.info/serverTimeOffset').on('value', (offset) => { serverTimeOffset = offset.val() ?? 0; });
 
-  const listening = new Map<string, () => void>();
-  const listen = (guild: Guild) => {
-    if (listening.has(guild.id)) return;
+  forEachGuild(client, (guild) => {
     const ref = database.ref(`plays/${guild.id}`);
     const onRequest = (request: DataSnapshot) => {
       void handleRequest(database, guild, request, Date.now() + serverTimeOffset);
@@ -51,20 +53,15 @@ export function startPlayListener(client: Client<true>): void {
     ref.on('child_added', onRequest, (err) => {
       console.error(`Lost the soundboard play requests for guild ${guild.id}:`, err);
     });
-    listening.set(guild.id, () => ref.off('child_added', onRequest));
-  };
-
-  client.guilds.cache.forEach(listen);
-  client.on(Events.GuildCreate, listen);
-  client.on(Events.GuildDelete, (guild) => {
-    listening.get(guild.id)?.();
-    listening.delete(guild.id);
+    return () => ref.off('child_added', onRequest);
   });
+  startAccessListener(client, database);
+  startTrimmingHistory(client, database);
   console.log('Soundboard is listening for plays from the Activity.');
 }
 
 async function handleRequest(database: Database, guild: Guild, request: DataSnapshot, now: number): Promise<void> {
-  const { clipId, channelId, at, error } = (request.val() ?? {}) as PlayRequest;
+  const { clipId, channelId, at, uid, error } = (request.val() ?? {}) as PlayRequest;
   const remove = () =>
     request.ref.remove().catch((err) => console.error(`Could not clear soundboard request ${request.key}:`, err));
 
@@ -86,6 +83,9 @@ async function handleRequest(database: Database, guild: Guild, request: DataSnap
       throw new PlaybackError("That clip couldn't be loaded.");
     });
     await playInChannel(channel, sound);
+    recordPlay(database, channel, clipId, uid).catch((err) => {
+      console.error(`Could not record a soundboard play in guild ${guild.id}:`, err);
+    });
   } catch (err) {
     if (!(err instanceof PlaybackError)) console.error(`Soundboard play failed in guild ${guild.id}:`, err);
     const message = err instanceof PlaybackError ? err.message : 'Something went wrong while playing that clip.';

@@ -18,8 +18,10 @@ const MAX_CONCURRENT_DOWNLOADS = 3;
 
 const isSafeId = (id: string) => /^[A-Za-z0-9_-]{1,64}$/.test(id);
 
-function clipPath(guildId: string, clipId: string): string {
-  return path.join(CACHE_DIR, guildId, `${clipId}.pcm`);
+// A clip's audio can be replaced, so copies are kept per version: the clip's
+// addedAt, which changes along with its audio.
+function clipPath(guildId: string, clipId: string, version: number): string {
+  return path.join(CACHE_DIR, guildId, `${clipId}-${version}.pcm`);
 }
 
 const downloads = new Map<string, Promise<void>>();
@@ -52,9 +54,10 @@ async function download(guildId: string, clipId: string, target: string): Promis
 }
 
 /** Makes sure a clip is on disk, downloading it if it isn't. */
-async function ensureCached(guildId: string, clipId: string): Promise<string> {
+async function ensureCached(guildId: string, clipId: string, version: unknown): Promise<string> {
   if (!isSafeId(guildId) || !isSafeId(clipId)) throw new Error('Invalid clip ID.');
-  const target = clipPath(guildId, clipId);
+  if (typeof version !== 'number') throw new Error(`Clip ${clipId} does not exist.`);
+  const target = clipPath(guildId, clipId, version);
 
   let pending = downloads.get(target);
   if (!pending) {
@@ -71,7 +74,8 @@ const loaded = new Map<string, WeakRef<Buffer>>();
 
 /** The clip's 48kHz/stereo/16-bit PCM. */
 export async function loadClip(guildId: string, clipId: string): Promise<Buffer> {
-  const file = await ensureCached(guildId, clipId);
+  const version = watched.get(guildId)?.versions.get(clipId) ?? (await fetchVersion(guildId, clipId));
+  const file = await ensureCached(guildId, clipId, version);
   const now = new Date();
   // The modification time is what sweep() measures age by.
   await fs.promises.utimes(file, now, now).catch(() => {});
@@ -83,39 +87,59 @@ export async function loadClip(guildId: string, clipId: string): Promise<Buffer>
   return pcm;
 }
 
-function forgetClip(guildId: string, clipId: string): void {
-  const file = clipPath(guildId, clipId);
+async function fetchVersion(guildId: string, clipId: string): Promise<unknown> {
+  if (!isSafeId(guildId) || !isSafeId(clipId)) throw new Error('Invalid clip ID.');
+  return (await getSoundboardDatabase()?.ref(`clips/${guildId}/${clipId}/addedAt`).get())?.val();
+}
+
+function forgetClip(guildId: string, clipId: string, version: number): void {
+  const file = clipPath(guildId, clipId, version);
   loaded.delete(file);
   fs.rm(file, { force: true }, () => {});
 }
 
-const watched = new Map<string, () => void>();
+const watched = new Map<string, { versions: Map<string, number>; stop: () => void }>();
 
-/** Downloads all of a server's clips, then keeps up with additions and deletions until unwatched. */
+/** Downloads all of a server's clips, then keeps up with changes to them until unwatched. */
 export function watchClips(guildId: string): void {
   const database = getSoundboardDatabase();
   if (!database || watched.has(guildId)) return;
 
   const ref = database.ref(`clips/${guildId}`);
-  const onAdded = (clip: DataSnapshot) => {
-    ensureCached(guildId, clip.key ?? '').catch((err) => {
+  const versions = new Map<string, number>();
+  const onRemoved = (clip: DataSnapshot) => {
+    const version = versions.get(clip.key ?? '');
+    if (!clip.key || version === undefined) return;
+    versions.delete(clip.key);
+    forgetClip(guildId, clip.key, version);
+  };
+  const onAddedOrChanged = (clip: DataSnapshot) => {
+    const version: unknown = clip.child('addedAt').val();
+    if (!clip.key || !isSafeId(clip.key) || typeof version !== 'number') return;
+    // Renamed or moved, but still the same audio.
+    if (versions.get(clip.key) === version) return;
+    onRemoved(clip);
+    versions.set(clip.key, version);
+    ensureCached(guildId, clip.key, version).catch((err) => {
       console.error(`Could not pre-download soundboard clip ${clip.key} in guild ${guildId}:`, err);
     });
   };
-  const onRemoved = (clip: DataSnapshot) => {
-    if (clip.key && isSafeId(clip.key)) forgetClip(guildId, clip.key);
-  };
   const onError = (err: Error) => console.error(`Lost the soundboard clip list for guild ${guildId}:`, err);
-  ref.on('child_added', onAdded, onError);
+  ref.on('child_added', onAddedOrChanged, onError);
+  ref.on('child_changed', onAddedOrChanged, onError);
   ref.on('child_removed', onRemoved, onError);
-  watched.set(guildId, () => {
-    ref.off('child_added', onAdded);
-    ref.off('child_removed', onRemoved);
+  watched.set(guildId, {
+    versions,
+    stop: () => {
+      ref.off('child_added', onAddedOrChanged);
+      ref.off('child_changed', onAddedOrChanged);
+      ref.off('child_removed', onRemoved);
+    },
   });
 }
 
 export function unwatchClips(guildId: string): void {
-  watched.get(guildId)?.();
+  watched.get(guildId)?.stop();
   watched.delete(guildId);
 }
 

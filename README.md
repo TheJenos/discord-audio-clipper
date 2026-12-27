@@ -1,5 +1,7 @@
 # Discord Audio Clipper
 
+![AudioCliper: a sound wave with a piece of it clipped out](art/cover.png)
+
 A Discord bot that joins a voice channel, keeps a rolling in-memory recording
 of everyone talking, and lets anyone grab an mp3 clip of the last few minutes
 on command.
@@ -40,8 +42,11 @@ troubleshooting, see **[docs/GUIDE.md](docs/GUIDE.md)**.
   keyword-spotting model — no account, API key, or per-use cost, but it
   needs a one-time setup step by whoever runs the bot — see
   [docs/GUIDE.md](docs/GUIDE.md#6-voiceclip-clip-that-setup).
-- `/soundboard` opens a Discord Activity where people upload sounds and play
-  them into their voice channel, several at once. It needs a free Firebase
+- `/soundboard` opens a Discord Activity where people play sounds into their
+  voice channel, several at once, keep favourites at the top, and see who played
+  what. Members with the **Soundboard Manager** role
+  add, edit, reorder and delete them; the bot creates the role when it joins, or
+  with `/soundboard-role`. It needs a free Firebase
   project and a Netlify site — see
   [docs/GUIDE.md](docs/GUIDE.md#13-soundboard-activity).
 
@@ -55,6 +60,7 @@ troubleshooting, see **[docs/GUIDE.md](docs/GUIDE.md)**.
    scopes, and the **Connect** + **Speak** + **View Channel** permissions.
    Speak is used for the short "heard you" chime `/voiceclip` plays back —
    without it, everything else still works, you just lose that audio cue.
+   Add **Manage Roles** to let the bot create the soundboard's manager role.
 3. Install dependencies (Node 22 or newer):
    ```bash
    npm install
@@ -100,6 +106,7 @@ All settings live in `.env` (see `.env.example`):
 | `WAKE_WORD_PHRASES`      | Comma-separated trigger phrases the transcription check matches   | `please clip that` |
 | `VERBOSE` (or `--verbose`) | Logs every transcript the transcription check produces, not just ones that match a trigger phrase | off |
 | `FIREBASE_DATABASE_URL`, `FIREBASE_SERVICE_ACCOUNT_PATH` | The soundboard's Firebase database and key file, required for `/soundboard` | — |
+| `CLIENT_SECRET`          | OAuth2 client secret, needed for managing soundboard sounds | — |
 
 `/clip` accepts an optional `seconds` argument, capped at
 `RECORD_WINDOW_SECONDS`.

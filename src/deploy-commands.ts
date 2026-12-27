@@ -7,6 +7,7 @@ import clipCommand from './commands/clip';
 import autojoinCommand from './commands/autojoin';
 import voiceclipCommand from './commands/voiceclip';
 import soundboardCommand from './commands/soundboard';
+import soundboardRoleCommand from './commands/soundboardRole';
 
 const commands = [
   joinCommand,
@@ -15,6 +16,7 @@ const commands = [
   autojoinCommand,
   voiceclipCommand,
   soundboardCommand,
+  soundboardRoleCommand,
 ].map((command) => command.data.toJSON());
 
 const rest = new REST().setToken(config.token);

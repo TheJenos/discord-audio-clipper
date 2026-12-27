@@ -5,6 +5,7 @@ import * as recorder from './voice/recorder';
 import { connectAndRecord } from './voice/connect';
 import * as channelVisits from './voice/channelVisits';
 import * as leaveGrace from './voice/leaveGrace';
+import { ensureManagerRole } from './soundboard/managerRole';
 import { startPlayListener } from './soundboard/playListener';
 import * as settingsStore from './store/settingsStore';
 import type { Command } from './types';
@@ -14,6 +15,7 @@ import clipCommand from './commands/clip';
 import autojoinCommand from './commands/autojoin';
 import voiceclipCommand from './commands/voiceclip';
 import soundboardCommand from './commands/soundboard';
+import soundboardRoleCommand from './commands/soundboardRole';
 
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
@@ -27,6 +29,7 @@ for (const command of [
   autojoinCommand,
   voiceclipCommand,
   soundboardCommand,
+  soundboardRoleCommand,
 ]) {
   client.commands.set(command.data.name, command);
 }
@@ -49,6 +52,15 @@ client.once('clientReady', async (readyClient) => {
     } catch (err) {
       console.error(`[dev] Could not auto-join channel ${DEV_AUTO_JOIN_CHANNEL_ID}:`, err);
     }
+  }
+});
+
+// Joined a new server. Servers it was already in use /soundboard-role.
+client.on('guildCreate', async (guild) => {
+  try {
+    await ensureManagerRole(guild);
+  } catch (err) {
+    console.error(`Could not create the soundboard role in guild ${guild.id} (does the bot have Manage Roles?):`, err);
   }
 });
 

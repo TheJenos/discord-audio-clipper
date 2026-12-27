@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'soundboard-test-'));
 Object.assign(process.env, {
-  DISCORD_TOKEN: 'x', CLIENT_ID: '1', DATA_DIR: path.join(tmp, 'data'), TEMP: tmp, TMP: tmp, TMPDIR: tmp,
+  DISCORD_TOKEN: 'x', CLIENT_ID: '1', CLIENT_SECRET: 'shh', DATA_DIR: path.join(tmp, 'data'), TEMP: tmp, TMP: tmp, TMPDIR: tmp,
   FIREBASE_DATABASE_URL: 'http://127.0.0.1:9000?ns=soundboard-bot-test', FIREBASE_SERVICE_ACCOUNT_PATH: '',
   DOTENV_CONFIG_PATH: path.join(tmp, 'none'),
 });
@@ -57,19 +57,31 @@ async function until(condition, what, ms = 5000) {
   }
 }
 
-const addClip = (id, data) =>
-  db.ref().update({
-    [`clips/${guild.id}/${id}`]: { name: id, seconds: 1, size: data.length, addedAt: Date.now() },
+const addedAt = new Map();
+const addClip = (id, data) => {
+  addedAt.set(id, Date.now());
+  return db.ref().update({
+    [`clips/${guild.id}/${id}`]: { name: id, seconds: 1, size: data.length, addedAt: addedAt.get(id) },
     [`audio/${guild.id}/${id}`]: data.toString('base64'),
   });
+};
 const press = (clipId, channel, at = Date.now()) => db.ref(`plays/${guild.id}`).push({ clipId, channelId: channel.id, at });
-const cached = (id) => path.join(tmp, 'discord-soundboard', guild.id, `${id}.pcm`);
+const cached = (id) => path.join(tmp, 'discord-soundboard', guild.id, `${id}-${addedAt.get(id)}.pcm`);
 const quiet = async (run) => {
   const original = console.error; console.error = () => {};
   try { await run(); } finally { console.error = original; }
 };
 
-before(() => visits.setOnReturn((channel) => returned.push(channel.name)));
+before(async () => {
+  visits.setOnReturn((channel) => returned.push(channel.name));
+  // The bot isn't bound by the rules, but its queries need their indexes.
+  const response = await fetch('http://127.0.0.1:9000/.settings/rules.json?ns=soundboard-bot-test', {
+    method: 'PUT',
+    headers: { Authorization: 'Bearer owner' },
+    body: fs.readFileSync(path.join(__dirname, '..', 'database.rules.json')),
+  });
+  assert.ok(response.ok, 'rules loaded');
+});
 beforeEach(async () => {
   guild = makeGuild(String(nextGuild++), ['A', 'B', 'C']);
   returned = [];
@@ -107,6 +119,23 @@ test('joining downloads every clip, new uploads follow, deletions are removed', 
   await db.ref(`audio/${guild.id}/low`).remove();
   await press('low', guild.A);
   await until(() => guild.A.heard.length > 20, 'cached play');
+});
+
+test('replaced audio is used, while renaming downloads nothing', async () => {
+  await visits.joinToStay(guild.A);
+  await until(() => fs.existsSync(cached('low')), 'pre-download');
+  const old = cached('low');
+  const { mtimeMs } = fs.statSync(old);
+  await db.ref(`clips/${guild.id}/low`).update({ name: 'renamed', order: 3 });
+  await sleep(200);
+  assert.equal(fs.statSync(old).mtimeMs, mtimeMs, 'not downloaded again');
+
+  await addClip('low', wav(700, 1));
+  await until(() => fs.existsSync(cached('low')) && !fs.existsSync(old), 'swap');
+  await press('low', guild.A);
+  await until(() => guild.A.heard.length > 30, 'audio');
+  assert.ok(strength(guild.A, 700, 8, 20) > 4000, 'new audio');
+  assert.ok(strength(guild.A, 450, 8, 20) < 500, 'not the old');
 });
 
 test('different sounds and repeated presses mix together', async () => {
@@ -267,3 +296,118 @@ test('files unused for a day are deleted, and playing keeps them', async () => {
   await press('high', guild.A);
   await until(() => fs.existsSync(cached('high')), 'downloaded again');
 });
+
+// --- Who may change sounds ---
+
+const { ensureManagerRole, MANAGER_ROLE_NAME } = require('../dist/soundboard/managerRole');
+const settingsStore = require('../dist/store/settingsStore');
+
+/** Asks as the Activity would, and waits for the bot's answer. */
+async function askAccess(uid, code) {
+  const answer = db.ref(`access/${guild.id}/${uid}`);
+  await answer.remove();
+  await db.ref(`checks/${guild.id}/${uid}`).set({ at: Date.now(), ...(code && { code }) });
+  await until(async () => (await answer.get()).exists(), 'answer');
+  assert.equal((await db.ref(`checks/${guild.id}/${uid}`).get()).exists(), false, 'the code is not left behind');
+  return (await answer.get()).val();
+}
+
+/** Discord's sign-in: code "for-<user ID>" belongs to that user, anything else is refused. */
+async function withDiscordSignIn(run) {
+  const original = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).startsWith('https://discord.com/')) return original(url, init);
+    requests.push(String(url));
+    if (String(url).endsWith('/oauth2/token')) {
+      const body = new URLSearchParams(init.body);
+      assert.equal(body.get('client_secret'), 'shh');
+      const user = /^for-(\d+)$/.exec(body.get('code'))?.[1];
+      return user ? Response.json({ access_token: user }) : Response.json({ error: 'invalid_grant' }, { status: 400 });
+    }
+    return Response.json({ id: init.headers.Authorization.replace('Bearer ', '') });
+  };
+  try { await run(requests); } finally { globalThis.fetch = original; }
+}
+
+test('the manager role is created once, and found again after a rename or lost settings', async () => {
+  const both = await Promise.all([ensureManagerRole(guild), ensureManagerRole(guild)]);
+  assert.equal(guild.roles.cache.size, 1);
+  assert.equal(both[0].role, both[1].role);
+  assert.deepEqual(both[0].role.permissions, []);
+  assert.equal(both[0].role.name, MANAGER_ROLE_NAME);
+
+  both[0].role.name = 'DJs';
+  assert.deepEqual(await ensureManagerRole(guild), { role: both[0].role, created: false });
+  both[0].role.name = MANAGER_ROLE_NAME;
+  settingsStore.setSoundboardRole(guild.id, 'gone');
+  assert.equal((await ensureManagerRole(guild)).created, false);
+
+  guild.roles.cache.clear();
+  assert.equal((await ensureManagerRole(guild)).created, true, 'made again after being deleted');
+});
+
+test('only members with the role may change sounds', () => quiet(() => withDiscordSignIn(async (requests) => {
+  assert.equal((await askAccess('u1')).reason, 'sign-in');
+  assert.equal((await askAccess('u1', 'for-111111')).reason, 'no-role');
+
+  const { role } = await ensureManagerRole(guild);
+  assert.equal((await askAccess('u1')).reason, 'role', 'not a member at all');
+  guild.memberRoles.set('111111', []);
+  assert.deepEqual({ ...(await askAccess('u1')), at: 0 }, {
+    canEdit: false, reason: 'role', role: MANAGER_ROLE_NAME, name: 'Nick 111111 (@user111111)', at: 0,
+  });
+
+  guild.memberRoles.set('111111', [role.id]);
+  const signIns = requests.length;
+  const granted = await askAccess('u1');
+  assert.equal(granted.canEdit, true);
+  assert.equal(granted.reason, undefined);
+  assert.ok(Math.abs(granted.at - Date.now()) < 5000);
+  assert.equal(requests.length, signIns, 'remembered, without signing in again');
+
+  guild.memberRoles.set('111111', []);
+  assert.equal((await askAccess('u1')).canEdit, false, 'taken away with the role');
+
+  assert.equal((await askAccess('u2', 'made-up')).reason, 'error');
+  assert.equal((await askAccess('u2')).reason, 'sign-in', 'a bad code links nobody');
+})));
+
+// --- Who played what ---
+
+test('plays are recorded with who and where, without naming private channels', async () => {
+  const history = async () => Object.values((await db.ref(`history/${guild.id}`).get()).val() ?? {});
+  guild.memberRoles.set('111111', []);
+  await db.ref('links').update({ known: '111111', left: '222222' });
+  guild.B.hidden = true;
+  await visits.joinToStay(guild.A);
+  const playAs = async (channel, uid) => {
+    const before = (await history()).length;
+    await db.ref(`plays/${guild.id}`).push({ clipId: 'low', channelId: channel.id, at: Date.now(), ...(uid && { uid }) });
+    await until(async () => (await history()).length > before, 'history');
+    const { at, ...entry } = (await history()).at(-1);
+    assert.ok(Math.abs(at - Date.now()) < 5000);
+    return entry;
+  };
+  const played = { clipId: 'low', name: 'low' };
+  assert.deepEqual(await playAs(guild.A, 'known'), { ...played, by: 'Nick 111111 (@user111111)', channel: 'A' });
+  assert.deepEqual(await playAs(guild.A, 'left'), { ...played, channel: 'A' });
+  assert.deepEqual(await playAs(guild.A), { ...played, channel: 'A' });
+  assert.deepEqual(await playAs(guild.B, 'known'), { ...played, by: 'Nick 111111 (@user111111)' });
+});
+
+test('sounds that fail to play are not recorded, and old history is deleted', () => quiet(async () => {
+  const history = db.ref(`history/${guild.id}`);
+  const changes = db.ref(`changes/${guild.id}`);
+  const daysAgo = (days) => ({ name: 'x', at: Date.now() - days * 86400_000 });
+  await history.set({ old: daysAgo(7.1), recent: daysAgo(6.9) });
+  await changes.set({ old: daysAgo(60.1), recent: daysAgo(59.9) });
+  startPlayListener({ ...client, guilds: { cache: new Map([[guild.id, guild]]) } });
+  await until(async () => !(await history.child('old').get()).exists() && !(await changes.child('old').get()).exists(), 'trimmed');
+  assert.deepEqual(Object.keys((await changes.get()).val()), ['recent']);
+  await addClip('junk', Buffer.from('this is not audio'));
+  const request = await db.ref(`plays/${guild.id}`).push({ clipId: 'junk', channelId: guild.A.id, at: Date.now() });
+  await until(async () => (await request.get()).val()?.error, 'error note');
+  await sleep(200);
+  assert.deepEqual(Object.keys((await history.get()).val()), ['recent']);
+}));

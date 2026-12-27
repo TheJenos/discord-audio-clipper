@@ -1,65 +1,46 @@
 import './proxy';
 import { DiscordSDK } from '@discord/embedded-app-sdk';
+import Sortable from 'sortablejs';
+import { requireAccess, requireMember, startAccess } from './access';
+import { attempt, element, errorMessage, formatSeconds, showToast, simplify } from './dom';
+import { DEFAULT_EMOJI, closeEditor, isEditorOpen, openEditor, setFile, setUpEditor } from './editor';
 import * as firebase from './firebase';
 import type { Clip } from './firebase';
-
-// The same limits as database.rules.json.
-const MAX_FILE_BYTES = 2 * 1024 * 1024;
-const MAX_SECONDS = 60;
-const MAX_NAME_LENGTH = 60;
+import { setUpHistory } from './history';
+import * as sound from './sound';
 
 const CONNECT_TIMEOUT_MS = 15_000;
 const BOT_TIMEOUT_MS = 5000;
-const CONFIRM_DELETE_MS = 4000;
 
-const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const form = element<HTMLFormElement>('upload');
-const drop = element('drop');
-const fileInput = element<HTMLInputElement>('file');
-const fileLabel = element('file-label');
-const nameInput = element<HTMLInputElement>('name');
-const submitButton = element<HTMLButtonElement>('submit');
-const statusLine = element('status');
+const searchInput = element<HTMLInputElement>('search');
+const manageButton = element<HTMLButtonElement>('manage');
+const historyButton = element<HTMLButtonElement>('open-history');
+const tools = element('tools');
+const hint = element('hint');
+const notice = element('notice');
 const clipList = element('clips');
 
 let guildId = '';
 let channelId = '';
 let clips: Clip[] | null = null;
 let connected = false;
-let confirmingDelete: string | null = null;
-let confirmTimer: number | undefined;
-let previewing: { id: string; source?: AudioBufferSourceNode } | null = null;
-let audioContext: AudioContext | undefined;
+let managing = false;
+let dragging = false;
+let sortable: Sortable;
+/** Who this is on Discord. Favourites are kept under it, so they're the same on every device. */
+let userId: string | null = null;
+let favourites = new Set<string>();
 /** How many presses of each clip the bot hasn't picked up yet. */
 const sending = new Map<string, number>();
-/** Audio already fetched for a preview, so repeating it doesn't use up the free download quota. */
-const previewAudio = new Map<string, string>();
+/** When the bot last picked up each clip that should still be playing. */
+const playing = new Map<string, number>();
+/** Audio already fetched, so listening again doesn't use up the free download quota. */
+const audioCache = new Map<string, string>();
 
-function setStatus(message: string, isError = false): void {
-  statusLine.textContent = message;
-  statusLine.classList.toggle('error', isError);
-}
-
-/** What the status line says when nothing in particular is going on. */
-function showIdleStatus(): void {
-  if (!connected) setStatus('Reconnecting…');
-  else setStatus(clips?.length === 0 ? 'No clips yet. Upload the first one.' : '');
-}
-
-function errorMessage(err: unknown): string {
-  const code = (err as { code?: string } | null)?.code ?? '';
-  if (/permission.denied/i.test(code)) return 'The soundboard refused that. Reopen it and try again.';
-  if (code.startsWith('auth/')) return `Couldn't sign in to the soundboard (${code}).`;
-  return err instanceof Error ? err.message : 'Something went wrong. Please try again.';
-}
-
-/** Runs something the user asked for, showing the reason if it fails. */
-async function attempt(action: () => Promise<void>): Promise<void> {
-  try {
-    await action();
-  } catch (err) {
-    setStatus(errorMessage(err), true);
-  }
+function showNotice(message: string, isError = false): void {
+  notice.textContent = message;
+  notice.classList.toggle('error', isError);
+  notice.hidden = !message;
 }
 
 /** Firebase holds writes until it's back online, but a sound shouldn't play a minute late. */
@@ -67,62 +48,136 @@ function requireConnection(): void {
   if (!connected) throw new Error("You're offline. Try again when the soundboard has reconnected.");
 }
 
-function formatSeconds(seconds: number): string {
-  const whole = Math.max(1, Math.round(seconds));
-  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
+async function getAudio(clip: Clip): Promise<ArrayBuffer> {
+  const key = `${clip.id}-${clip.addedAt}`;
+  let base64 = audioCache.get(key);
+  if (!base64) {
+    requireConnection();
+    base64 = await firebase.getAudio(guildId, clip.id);
+    audioCache.set(key, base64);
+  }
+  return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0)).buffer;
 }
 
-function makeButton(label: string, ariaLabel: string, key: string, onClick: () => void): HTMLButtonElement {
+const ICONS = {
+  listen: '<path d="M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v6H5a1 1 0 0 1-1-1zM20 14h-3v6h2a1 1 0 0 0 1-1z"/>',
+  stop: '<path d="M7 7h10v10H7z"/>',
+  star: '<path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/>',
+  drag: '<path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" stroke-width="3"/>',
+};
+
+function makeButton(className: string, label: string, key: string, onClick: () => void): HTMLButtonElement {
   const button = document.createElement('button');
   button.type = 'button';
-  button.textContent = label;
-  button.setAttribute('aria-label', ariaLabel);
+  button.className = className;
+  button.setAttribute('aria-label', label);
   button.dataset.key = key;
   button.addEventListener('click', onClick);
   return button;
 }
 
+function makeCorner(icon: keyof typeof ICONS, label: string, key: string, onClick: () => void): HTMLButtonElement {
+  const button = makeButton('corner', label, key, onClick);
+  button.title = label;
+  button.innerHTML =
+    '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+    `stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[icon]}</svg>`;
+  return button;
+}
+
+function makeSpan(className: string, text: string): HTMLSpanElement {
+  const span = document.createElement('span');
+  span.className = className;
+  span.textContent = text;
+  return span;
+}
+
+function makeCard(clip: Clip): HTMLLIElement {
+  const item = document.createElement('li');
+  item.dataset.id = clip.id;
+
+  const main = makeButton(
+    'main',
+    managing ? `Edit ${clip.name}` : `Play ${clip.name} in voice`,
+    `main:${clip.id}`,
+    () => (managing ? openEditor(clip) : void playInVoice(clip))
+  );
+  const length = document.createElement('small');
+  length.textContent = formatSeconds(clip.seconds);
+  main.append(makeSpan('emoji', clip.emoji ?? DEFAULT_EMOJI), makeSpan('title', clip.name), length);
+  item.append(main);
+
+  if (managing) {
+    if (isSearching()) return item;
+    const handle = makeCorner('drag', `Move ${clip.name}. Drag it or use the arrow keys`, `drag:${clip.id}`, () => {});
+    handle.addEventListener('keydown', (event) => {
+      const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      moveBy(clip, step);
+    });
+    item.append(handle);
+    return item;
+  }
+
+  const listening = sound.isPlaying(clip.id);
+  const listen = makeCorner(
+    listening ? 'stop' : 'listen',
+    listening ? `Stop listening to ${clip.name}` : `Listen to ${clip.name} yourself`,
+    `listen:${clip.id}`,
+    () => void listenAlone(clip)
+  );
+  listen.classList.toggle('on', listening);
+
+  const isFavourite = favourites.has(clip.id);
+  const star = makeCorner(
+    'star',
+    isFavourite ? `Remove ${clip.name} from your favourites` : `Add ${clip.name} to your favourites`,
+    `star:${clip.id}`,
+    () => void toggleFavourite(clip)
+  );
+  star.classList.add('star');
+  star.classList.toggle('on', isFavourite);
+  item.append(listen, star);
+
+  item.classList.toggle('sending', sending.has(clip.id));
+  const startedAt = playing.get(clip.id);
+  if (startedAt !== undefined) {
+    item.classList.add('playing');
+    item.style.setProperty('--length', `${clip.seconds}s`);
+    // Negative: how far along it already is.
+    item.style.setProperty('--started', `${startedAt - Date.now()}ms`);
+  }
+  return item;
+}
+
+const isSearching = () => searchInput.value.trim() !== '';
+
 function render(): void {
+  // Cards can't be replaced mid-drag. Dropping them renders again.
+  if (!clips || dragging) return;
   const focusedKey = (document.activeElement as HTMLElement | null)?.dataset.key;
 
-  clipList.replaceChildren(
-    ...(clips ?? []).map((clip) => {
-      const isSending = sending.has(clip.id);
-      const item = document.createElement('li');
-      item.classList.toggle('sending', isSending);
+  const typed = searchInput.value.trim();
+  const shown = clips.filter((clip) => simplify(clip.name).includes(simplify(typed)) || clip.emoji === typed);
+  // Not while managing, which arranges the order everyone else sees.
+  if (!managing) shown.sort((a, b) => Number(favourites.has(b.id)) - Number(favourites.has(a.id)));
+  clipList.replaceChildren(...shown.map(makeCard));
 
-      const play = makeButton('', `Play ${clip.name} in voice`, `play:${clip.id}`, () => void playInVoice(clip));
-      play.className = 'play';
-      const title = document.createElement('span');
-      title.textContent = clip.name;
-      const detail = document.createElement('small');
-      detail.textContent = isSending ? 'Sending…' : formatSeconds(clip.seconds);
-      play.append(title, detail);
+  document.body.classList.toggle('managing', managing);
+  sortable.option('disabled', !managing || isSearching());
+  tools.hidden = !managing;
+  hint.textContent = isSearching() ? 'Clear the search to rearrange.' : 'Select a sound to edit it. Drag to rearrange.';
+  hint.hidden = clips.length === 0;
+  searchInput.hidden = clips.length === 0 && !isSearching();
+  manageButton.hidden = false;
+  historyButton.hidden = false;
+  manageButton.textContent = managing ? 'Done' : 'Manage';
 
-      const isPreviewing = previewing?.id === clip.id;
-      const preview = makeButton(
-        isPreviewing ? 'Stop preview' : 'Preview',
-        `${isPreviewing ? 'Stop previewing' : 'Preview'} ${clip.name} just for you`,
-        `preview:${clip.id}`,
-        () => void togglePreview(clip)
-      );
-
-      const isConfirming = confirmingDelete === clip.id;
-      const remove = makeButton(
-        isConfirming ? 'Confirm delete' : 'Delete',
-        `${isConfirming ? 'Confirm deleting' : 'Delete'} ${clip.name}`,
-        `delete:${clip.id}`,
-        () => void deleteClip(clip)
-      );
-      remove.classList.toggle('confirm', isConfirming);
-
-      const actions = document.createElement('div');
-      actions.className = 'actions';
-      actions.append(preview, remove);
-      item.append(play, actions);
-      return item;
-    })
-  );
+  if (!connected) showNotice('Reconnecting…');
+  else if (clips.length === 0) {
+    showNotice(managing ? 'No sounds yet. Add the first one.' : 'No sounds yet. Press Manage to add some.');
+  } else showNotice(shown.length === 0 ? `No sounds match “${typed}”.` : '');
 
   if (focusedKey) {
     [...clipList.querySelectorAll<HTMLElement>('[data-key]')].find((node) => node.dataset.key === focusedKey)?.focus();
@@ -147,17 +202,19 @@ async function playInVoice(clip: Clip): Promise<void> {
       return true;
     };
     const timer = setTimeout(() => {
-      if (settle()) setStatus("The bot isn't answering. It may be offline.", true);
+      if (settle()) showToast("The bot isn't answering. It may be offline.", true);
     }, BOT_TIMEOUT_MS);
 
     try {
       await firebase.requestPlay(guildId, channelId, clip.id, {
         pickedUp: () => {
-          if (settle()) showIdleStatus();
+          if (settle()) showProgress(clip);
         },
         failed: (message) => {
           settle();
-          setStatus(message, true);
+          playing.delete(clip.id);
+          render();
+          showToast(message, true);
         },
       });
     } catch (err) {
@@ -167,179 +224,167 @@ async function playInVoice(clip: Clip): Promise<void> {
   });
 }
 
-function stopPreview(): void {
-  const current = previewing;
-  previewing = null;
-  current?.source?.stop();
-}
-
-function getAudioContext(): AudioContext {
-  audioContext ??= new AudioContext();
-  return audioContext;
-}
-
-async function togglePreview(clip: Clip): Promise<void> {
-  const wasPreviewing = previewing?.id === clip.id;
-  stopPreview();
-  if (wasPreviewing) {
+function showProgress(clip: Clip): void {
+  const startedAt = Date.now();
+  playing.set(clip.id, startedAt);
+  render();
+  setTimeout(() => {
+    // Unless it was pressed again since.
+    if (playing.get(clip.id) !== startedAt) return;
+    playing.delete(clip.id);
     render();
+  }, clip.seconds * 1000);
+}
+
+async function listenAlone(clip: Clip): Promise<void> {
+  if (sound.isPlaying(clip.id)) {
+    sound.stop();
     return;
   }
+  await attempt(async () => {
+    const started = sound.play(clip.id, () => getAudio(clip), render);
+    render();
+    await started;
+  });
+}
 
-  const current: NonNullable<typeof previewing> = { id: clip.id };
-  previewing = current;
-  render();
+async function toggleFavourite(clip: Clip): Promise<void> {
+  await attempt(async () => {
+    requireConnection();
+    if (!userId) await requireMember();
+    // The bot links the sign-in before it answers, so it's known by now.
+    if (!userId) throw new Error("The bot couldn't tell who you are. Please try again.");
+    await firebase.setFavourite(userId, guildId, clip.id, !favourites.has(clip.id));
+  });
+}
+
+function watchFavourites(): void {
+  let stop = () => {};
+  firebase.watchUserId((next) => {
+    if (next === userId) return;
+    userId = next;
+    favourites = new Set();
+    stop();
+    stop = !next
+      ? () => {}
+      : firebase.watchFavourites(next, guildId, (ids) => {
+          favourites = ids;
+          render();
+        });
+  });
+}
+
+async function saveOrder(ids: string[]): Promise<void> {
+  const byId = new Map(clips?.map((clip) => [clip.id, clip]));
+  const next = ids.flatMap((id) => byId.get(id) ?? []);
+  // Anything added while dragging stays at the end.
+  next.push(...(clips ?? []).filter((clip) => !ids.includes(clip.id)));
+
   await attempt(async () => {
     try {
-      // Decoded with Web Audio rather than an <audio> element, which would
-      // need a media URL that Discord's content security policy allows.
-      const context = getAudioContext();
-      await context.resume();
-      let base64 = previewAudio.get(clip.id);
-      if (!base64) {
-        requireConnection();
-        base64 = await firebase.getAudio(guildId, clip.id);
-        previewAudio.set(clip.id, base64);
-      }
-      const buffer = await context.decodeAudioData(Uint8Array.from(atob(base64), (char) => char.charCodeAt(0)).buffer);
-      if (previewing !== current) return;
-
-      const source = context.createBufferSource();
-      source.buffer = buffer;
-      source.connect(context.destination);
-      source.onended = () => {
-        if (previewing !== current) return;
-        previewing = null;
-        render();
-      };
-      current.source = source;
-      source.start();
-    } catch (err) {
-      if (previewing === current) {
-        previewing = null;
-        render();
-      }
-      throw err;
+      requireConnection();
+      await requireAccess();
+      await firebase.saveOrder(guildId, next);
+    } finally {
+      render();
     }
   });
 }
 
-async function deleteClip(clip: Clip): Promise<void> {
-  clearTimeout(confirmTimer);
-  if (confirmingDelete !== clip.id) {
-    confirmingDelete = clip.id;
-    confirmTimer = setTimeout(() => {
-      confirmingDelete = null;
-      render();
-    }, CONFIRM_DELETE_MS);
+function moveBy(clip: Clip, step: number): void {
+  const ids = (clips ?? []).map(({ id }) => id);
+  const from = ids.indexOf(clip.id);
+  const to = from + step;
+  if (from < 0 || to < 0 || to >= ids.length) return;
+  ids.splice(to, 0, ...ids.splice(from, 1));
+  void saveOrder(ids);
+}
+
+async function toggleManaging(): Promise<void> {
+  if (managing) {
+    managing = false;
     render();
     return;
   }
-  confirmingDelete = null;
+  manageButton.disabled = true;
+  await attempt(async () => {
+    requireConnection();
+    await requireAccess();
+    sound.stop();
+    managing = true;
+  });
+  manageButton.disabled = false;
   render();
-  await attempt(async () => {
-    requireConnection();
-    if (previewing?.id === clip.id) stopPreview();
-    await firebase.deleteClip(guildId, clip.id);
-    previewAudio.delete(clip.id);
-    setStatus(`Deleted ${clip.name}.`);
-  });
-}
-
-function checkFileSize(file: File): void {
-  if (file.size > MAX_FILE_BYTES) throw new Error('That file is too large. The most is 2 MB.');
-}
-
-function showChosenFile(): void {
-  const file = fileInput.files?.[0];
-  fileLabel.textContent = file ? file.name : 'Choose an audio file or drop it here';
-  if (!file) return;
-  if (!nameInput.value.trim()) {
-    nameInput.value = file.name.replace(/\.[^.]+$/, '').slice(0, MAX_NAME_LENGTH);
-  }
-  void attempt(async () => {
-    checkFileSize(file);
-    showIdleStatus();
-  });
-}
-
-function toBase64(file: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const url = reader.result as string;
-      resolve(url.slice(url.indexOf(',') + 1));
-    };
-    reader.onerror = () => reject(new Error("That file couldn't be read."));
-    reader.readAsDataURL(file);
-  });
-}
-
-async function measureSeconds(file: File): Promise<number> {
-  let seconds: number;
-  try {
-    seconds = (await getAudioContext().decodeAudioData(await file.arrayBuffer())).duration;
-  } catch {
-    throw new Error("That file isn't audio this soundboard can play.");
-  }
-  if (!(seconds > 0)) throw new Error('That file has no sound in it.');
-  if (seconds > MAX_SECONDS) throw new Error(`That clip is ${formatSeconds(seconds)} long. The most is 60 seconds.`);
-  return seconds;
-}
-
-async function upload(): Promise<void> {
-  const file = fileInput.files?.[0];
-  if (!file) return;
-
-  submitButton.disabled = true;
-  await attempt(async () => {
-    checkFileSize(file);
-    requireConnection();
-    const name = nameInput.value.trim();
-    if (!name) throw new Error('Give the clip a name.');
-    if (clips?.some((clip) => clip.name.toLowerCase() === name.toLowerCase())) {
-      throw new Error(`There's already a clip called ${name}.`);
-    }
-
-    setStatus('Uploading…');
-    const seconds = await measureSeconds(file);
-    await firebase.addClip(guildId, { name, seconds, size: file.size }, await toBase64(file));
-    form.reset();
-    showChosenFile();
-    setStatus(`Added ${name}.`);
-  });
-  submitButton.disabled = false;
 }
 
 function listen(): void {
-  fileInput.addEventListener('change', showChosenFile);
-  form.addEventListener('submit', (event) => {
-    event.preventDefault();
-    void upload();
+  setUpEditor({
+    guildId,
+    clips: () => clips ?? [],
+    getAudio,
+    requireAccess: async () => {
+      requireConnection();
+      return requireAccess();
+    },
   });
+  setUpHistory(guildId);
+
+  sortable = Sortable.create(clipList, {
+    dataIdAttr: 'data-id',
+    animation: 150,
+    ghostClass: 'ghost',
+    // Its own dragging, which works the same by touch and inside Discord.
+    forceFallback: true,
+    fallbackTolerance: 5,
+    // On touch screens only the handle drags, so the page can still scroll.
+    ...(matchMedia('(pointer: coarse)').matches && { handle: '.corner' }),
+    onStart: () => { dragging = true; },
+    onEnd: ({ oldIndex, newIndex }) => {
+      const ids = sortable.toArray();
+      // After the click that ends a drag, which would otherwise open the editor.
+      setTimeout(() => {
+        dragging = false;
+        if (oldIndex === newIndex) render();
+        else void saveOrder(ids);
+      });
+    },
+  });
+  clipList.addEventListener(
+    'click',
+    (event) => {
+      if (dragging) event.stopPropagation();
+    },
+    true
+  );
+
+  searchInput.addEventListener('input', render);
+  manageButton.addEventListener('click', () => void toggleManaging());
+  element('add').addEventListener('click', () => openEditor(null));
 
   for (const type of ['dragover', 'dragleave', 'drop']) {
     document.addEventListener(type, (event) => {
       event.preventDefault();
-      drop.classList.toggle('over', type === 'dragover');
+      document.body.classList.toggle('over', type === 'dragover');
     });
   }
   document.addEventListener('drop', (event) => {
-    if (!event.dataTransfer?.files.length) return;
-    fileInput.files = event.dataTransfer.files;
-    showChosenFile();
+    const file = event.dataTransfer?.files[0];
+    if (!file) return;
+    if (isEditorOpen()) setFile(file);
+    else if (managing) openEditor(null, file);
+    else showToast('Press Manage first to add sounds.');
   });
 }
 
-async function locate(): Promise<{ guildId: string | null; channelId: string | null }> {
+async function locate(): Promise<{ guildId: string | null; channelId: string | null; sdk: DiscordSDK | null }> {
   const query = new URLSearchParams(location.search);
-  if (BUILD.emulators) return { guildId: query.get('guild'), channelId: query.get('channel') };
+  if (BUILD.emulators) return { guildId: query.get('guild'), channelId: query.get('channel'), sdk: null };
   if (!query.has('frame_id')) {
     throw new Error('Open this from Discord: use /soundboard, or the Activities menu in a voice channel.');
   }
   const sdk = new DiscordSDK(BUILD.clientId);
   await sdk.ready();
-  return sdk;
+  return { guildId: sdk.guildId, channelId: sdk.channelId, sdk };
 }
 
 async function start(): Promise<void> {
@@ -348,7 +393,7 @@ async function start(): Promise<void> {
   ({ guildId, channelId } = place as { guildId: string; channelId: string });
 
   const timer = setTimeout(() => {
-    if (!clips) setStatus("Still connecting. The soundboard's database can't be reached yet.", true);
+    if (!clips) showNotice("Still connecting. The soundboard's database can't be reached yet.", true);
   }, CONNECT_TIMEOUT_MS);
 
   await firebase.signIn();
@@ -356,23 +401,28 @@ async function start(): Promise<void> {
   firebase.watchConnection((isConnected) => {
     if (connected === isConnected) return;
     connected = isConnected;
-    if (clips) showIdleStatus();
+    render();
   });
   firebase.watchClips(
     guildId,
     (next) => {
-      const isFirst = clips === null;
-      const wasEmpty = clips?.length === 0;
+      clearTimeout(timer);
       clips = next;
       render();
-      if (isFirst) {
-        clearTimeout(timer);
-        form.hidden = false;
-      }
-      if (isFirst || wasEmpty || next.length === 0) showIdleStatus();
     },
-    (err) => setStatus(errorMessage(err), true)
+    (err) => showNotice(errorMessage(err), true)
   );
+  watchFavourites();
+  startAccess({ guildId, sdk: place.sdk }, (allowed) => {
+    if (allowed || !managing) return;
+    // The role was taken away, or the bot restarted and has to be asked again.
+    requireAccess().catch((err) => {
+      managing = false;
+      closeEditor();
+      render();
+      showToast(errorMessage(err), true);
+    });
+  });
 }
 
-void attempt(start);
+start().catch((err) => showNotice(errorMessage(err), true));

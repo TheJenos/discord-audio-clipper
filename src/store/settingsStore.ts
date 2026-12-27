@@ -8,6 +8,7 @@ export interface GuildSettings {
   autoJoinExcludedChannelIds: string[];
   voiceClipEnabled: boolean;
   voiceClipChannelId: string | null;
+  soundboardRoleId: string | null;
 }
 
 const DEFAULT_SETTINGS: GuildSettings = {
@@ -15,6 +16,7 @@ const DEFAULT_SETTINGS: GuildSettings = {
   autoJoinExcludedChannelIds: [],
   voiceClipEnabled: false,
   voiceClipChannelId: null,
+  soundboardRoleId: null,
 };
 
 const dataFile = path.join(config.dataDir, 'settings.json');
@@ -85,6 +87,10 @@ export function setVoiceClipEnabled(guildId: string, enabled: boolean): void {
 
 export function isVoiceClipEnabled(guildId: string): boolean {
   return getGuildSettings(guildId).voiceClipEnabled;
+}
+
+export function setSoundboardRole(guildId: string, roleId: string): void {
+  updateGuildSettings(guildId, { soundboardRoleId: roleId });
 }
 
 export function setVoiceClipChannel(guildId: string, channelId: string | null): void {

@@ -87,11 +87,35 @@ Module._load = function (request, parent, ...rest) {
 
 const guilds = new Map();
 function makeGuild(id, channelNames) {
-  const guild = { id, channels: { cache: new Map() }, members: { me: { voice: { channelId: null, channel: null } } } };
+  const { Collection } = require('discord.js');
+  const roles = new Collection();
+  const guild = {
+    id, channels: { cache: new Map() },
+    memberRoles: new Map(), // user ID -> role IDs
+    roles: {
+      cache: roles,
+      create: async ({ name, permissions }) => {
+        await sleep(20);
+        const role = { id: `${id}${roles.size}9`, name, permissions };
+        roles.set(role.id, role);
+        return role;
+      },
+    },
+    members: {
+      me: { voice: { channelId: null, channel: null } },
+      fetch: async ({ user }) => {
+        if (!guild.memberRoles.has(user)) throw Object.assign(new Error('Unknown Member'), { code: 10007 });
+        return {
+          displayName: `Nick ${user}`, user: { username: `user${user}` }, roles: { cache: new Set(guild.memberRoles.get(user)) },
+        };
+      },
+    },
+  };
   for (const [index, name] of channelNames.entries()) {
     const channel = {
       id: `${id}${index}`, name, guild, joinable: true, heard: [], humans: 1,
-      isVoiceBased: () => true,
+      isVoiceBased: () => true, hidden: false,
+      permissionsFor() { return { has: () => !this.hidden }; },
       get members() { return Array.from({ length: this.humans }, () => ({ user: { bot: false } })); },
     };
     guild.channels.cache.set(channel.id, channel);

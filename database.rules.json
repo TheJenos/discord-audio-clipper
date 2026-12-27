@@ -2,17 +2,23 @@
   "rules": {
     ".read": false,
     ".write": false,
+    // Changing sounds takes a role in the Discord server. Only the bot can check
+    // that, so it writes its answer to access/, which counts for 5 minutes.
     "clips": {
       "$guild": {
         ".read": "auth != null",
         "$clip": {
-          // A clip and its audio are always created together and deleted together.
-          ".write": "auth != null && (newData.exists() ? (!data.exists() && newData.parent().parent().parent().child('audio').child($guild).child($clip).exists()) : !newData.parent().parent().parent().child('audio').child($guild).child($clip).exists())",
+          // A clip and its audio are always created together and deleted together, and
+          // everything but a new position comes with its own entry in changes/.
+          ".write": "auth != null && root.child('access').child($guild).child(auth.uid).child('canEdit').val() === true && root.child('access').child($guild).child(auth.uid).child('at').val() > now - 300000 && newData.exists() === newData.parent().parent().parent().child('audio').child($guild).child($clip).exists() && ((data.exists() && newData.exists() && newData.child('name').val() === data.child('name').val() && newData.child('emoji').val() === data.child('emoji').val() && newData.child('addedAt').val() === data.child('addedAt').val()) || (newData.parent().parent().parent().child('changes').child($guild).child(newData.parent().parent().parent().child('lastChange').child($guild).child(auth.uid).val()).child('clipId').val() === $clip && !root.child('changes').child($guild).child(newData.parent().parent().parent().child('lastChange').child($guild).child(auth.uid).val()).exists()))",
           ".validate": "$guild.matches(/^[0-9]{5,25}$/) && $clip.matches(/^[A-Za-z0-9_-]{1,64}$/) && newData.hasChildren(['name', 'seconds', 'size', 'addedAt'])",
           "name": { ".validate": "newData.isString() && newData.val().length <= 60 && newData.val().matches(/[^ ]/)" },
-          "seconds": { ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= 60" },
-          "size": { ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= 2097152" },
-          "addedAt": { ".validate": "newData.val() === now" },
+          "emoji": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 32" },
+          "order": { ".validate": "newData.isNumber()" },
+          // When the audio was added or last replaced. The bot's copies depend on it.
+          "addedAt": { ".validate": "newData.val() === now || newData.val() === data.val()" },
+          "seconds": { ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= 60 && (newData.val() === data.val() || newData.parent().child('addedAt').val() === now)" },
+          "size": { ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= 2097152 && (newData.val() === data.val() || newData.parent().child('addedAt').val() === now)" },
           "$other": { ".validate": false }
         }
       }
@@ -21,7 +27,7 @@
       "$guild": {
         "$clip": {
           ".read": "auth != null",
-          ".write": "auth != null && (newData.exists() ? (!data.exists() && newData.parent().parent().parent().child('clips').child($guild).child($clip).exists()) : !newData.parent().parent().parent().child('clips').child($guild).child($clip).exists())",
+          ".write": "auth != null && root.child('access').child($guild).child(auth.uid).child('canEdit').val() === true && root.child('access').child($guild).child(auth.uid).child('at').val() > now - 300000 && (newData.exists() ? newData.parent().parent().parent().child('clips').child($guild).child($clip).child('addedAt').val() === now : !newData.parent().parent().parent().child('clips').child($guild).child($clip).exists())",
           // Base64 of at most 2 MB.
           ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 2796204"
         }
@@ -36,9 +42,80 @@
           "clipId": { ".validate": "newData.isString() && root.child('clips').child($guild).child(newData.val()).exists()" },
           "channelId": { ".validate": "newData.isString() && newData.val().matches(/^[0-9]{5,25}$/)" },
           "at": { ".validate": "newData.val() === now" },
+          // Who pressed it, for the history. Without it they're "Someone".
+          "uid": { ".validate": "newData.val() === auth.uid" },
           "$other": { ".validate": false }
         }
       }
+    },
+    // Who played what, written by the bot. For people it knows are in the server.
+    "history": {
+      "$guild": {
+        ".read": "auth != null && root.child('access').child($guild).child(auth.uid).child('name').exists() && root.child('access').child($guild).child(auth.uid).child('at').val() > now - 300000",
+        ".indexOn": "at"
+      }
+    },
+    // Who added, edited and deleted what. Entries can't be changed, and have to
+    // match what really happened to the clip in the same write.
+    "changes": {
+      "$guild": {
+        ".read": "auth != null && root.child('access').child($guild).child(auth.uid).child('canEdit').val() === true && root.child('access').child($guild).child(auth.uid).child('at').val() > now - 300000",
+        ".indexOn": ["clipId", "at"],
+        "$change": {
+          ".write": "auth != null && root.child('access').child($guild).child(auth.uid).child('canEdit').val() === true && root.child('access').child($guild).child(auth.uid).child('at').val() > now - 300000 && !data.exists() && newData.exists() && newData.parent().parent().parent().child('lastChange').child($guild).child(auth.uid).val() === $change",
+          ".validate": "newData.hasChildren(['clipId', 'action', 'name', 'by', 'at']) && (root.child('clips').child($guild).child(newData.child('clipId').val()).exists() || newData.parent().parent().parent().child('clips').child($guild).child(newData.child('clipId').val()).exists()) && newData.child('action').val() === (root.child('clips').child($guild).child(newData.child('clipId').val()).exists() ? (newData.parent().parent().parent().child('clips').child($guild).child(newData.child('clipId').val()).exists() ? 'edited' : 'deleted') : 'added') && newData.child('name').val() === (newData.parent().parent().parent().child('clips').child($guild).child(newData.child('clipId').val()).exists() ? newData.parent().parent().parent().child('clips').child($guild).child(newData.child('clipId').val()).child('name').val() : root.child('clips').child($guild).child(newData.child('clipId').val()).child('name').val()) && newData.child('was').exists() === (newData.child('action').val() === 'edited' && newData.parent().parent().parent().child('clips').child($guild).child(newData.child('clipId').val()).child('name').val() !== root.child('clips').child($guild).child(newData.child('clipId').val()).child('name').val()) && newData.child('emoji').exists() === (newData.child('action').val() === 'edited' && newData.parent().parent().parent().child('clips').child($guild).child(newData.child('clipId').val()).child('emoji').val() !== root.child('clips').child($guild).child(newData.child('clipId').val()).child('emoji').val()) && newData.child('audio').exists() === (newData.child('action').val() === 'edited' && newData.parent().parent().parent().child('clips').child($guild).child(newData.child('clipId').val()).child('addedAt').val() !== root.child('clips').child($guild).child(newData.child('clipId').val()).child('addedAt').val())",
+          "clipId": { ".validate": "newData.isString()" },
+          "action": { ".validate": "newData.isString()" },
+          "name": { ".validate": "newData.isString()" },
+          "by": { ".validate": "newData.val() === root.child('access').child($guild).child(auth.uid).child('name').val()" },
+          "at": { ".validate": "newData.val() === now" },
+          "was": { ".validate": "newData.val() === root.child('clips').child($guild).child(newData.parent().child('clipId').val()).child('name').val()" },
+          "emoji": { ".validate": "newData.val() === true" },
+          "audio": { ".validate": "newData.val() === true" },
+          "$other": { ".validate": false }
+        }
+      }
+    },
+    // Each manager's newest entry in changes/, which lets the rules find it.
+    "lastChange": {
+      "$guild": {
+        "$uid": {
+          ".write": "auth != null && root.child('access').child($guild).child(auth.uid).child('canEdit').val() === true && root.child('access').child($guild).child(auth.uid).child('at').val() > now - 300000 && auth.uid === $uid && newData.isString() && newData.parent().parent().parent().child('changes').child($guild).child(newData.val()).exists()"
+        }
+      }
+    },
+    "favourites": {
+      "$user": {
+        "$guild": {
+          ".read": "auth != null && root.child('links').child(auth.uid).val() === $user",
+          "$clip": {
+            ".write": "auth != null && root.child('links').child(auth.uid).val() === $user",
+            ".validate": "newData.val() === true && root.child('clips').child($guild).child($clip).exists()"
+          }
+        }
+      }
+    },
+    // "May I change sounds here?", with a Discord sign-in code the first time.
+    "checks": {
+      "$guild": {
+        "$uid": {
+          ".write": "auth != null && auth.uid === $uid && newData.exists()",
+          ".validate": "newData.hasChildren(['at'])",
+          "at": { ".validate": "newData.val() === now" },
+          "code": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 512" },
+          "$other": { ".validate": false }
+        }
+      }
+    },
+    // The bot's answers.
+    "access": {
+      "$guild": {
+        "$uid": { ".read": "auth != null && auth.uid === $uid" }
+      }
+    },
+    // Which Discord user each sign-in belongs to, written by the bot.
+    "links": {
+      "$uid": { ".read": "auth != null && auth.uid === $uid" }
     }
   }
 }

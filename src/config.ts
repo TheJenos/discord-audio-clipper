@@ -16,6 +16,8 @@ export const config = {
   verbose: process.argv.includes('--verbose') || process.env.VERBOSE === 'true',
   token: requireEnv('DISCORD_TOKEN'),
   clientId: requireEnv('CLIENT_ID'),
+  // Only used to find out who is asking to manage the soundboard.
+  clientSecret: process.env.CLIENT_SECRET || null,
   guildId: process.env.GUILD_ID || null,
   recordWindowSeconds: Number(process.env.RECORD_WINDOW_SECONDS) || 300,
   defaultClipSeconds: Number(process.env.DEFAULT_CLIP_SECONDS) || 300,

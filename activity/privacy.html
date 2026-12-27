@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Privacy Policy – AudioCliper</title>
-    <link rel="icon" href="data:," />
+    <link rel="icon" href="/logo.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
@@ -40,27 +40,41 @@
       <h2>Soundboard</h2>
       <ul>
         <li>
-          Uploaded sounds are stored with their name, length, size and upload time under the ID of your Discord server, in a
-          Google Firebase database in Singapore. They stay until someone deletes them in the soundboard. We don't store who
-          uploaded them.
+          Uploaded sounds are stored with their name, emoji, position, length, size and upload time under the ID of your Discord server, in a
+          Google Firebase database in Singapore. They stay until someone deletes them in the soundboard.
         </li>
         <li>
           Playing a sound sends the sound, server and voice channel IDs to the bot. That request is deleted once the bot
           has handled it.
         </li>
         <li>
+          We keep a history of played sounds for 7 days: the sound, the time, the voice channel's name unless the channel is
+          private, and your server nickname and username if you've signed in. People in your server can see it in the
+          soundboard.
+        </li>
+        <li>
+          We keep a list of who added, changed or deleted each sound for 2 months, with their nickname and username, and when. People with
+          the server's soundboard manager role can see it.
+        </li>
+        <li>
           The bot keeps copies of sounds in a temporary folder, and deletes those not used for a day.
         </li>
         <li>
-          The soundboard signs you in to Firebase anonymously, with a random ID that isn't linked to your Discord account.
-          Your browser remembers it.
+          The soundboard signs you in to Firebase with a random ID that your browser remembers, and asks you to sign in with
+          Discord. If you do, the bot stores your Discord user ID with that random ID, your name in the server, and whether
+          you have the role for changing sounds. It doesn't keep access to your account. If you don't, you can still play
+          sounds, and the history says "Someone".
+        </li>
+        <li>
+          Your favourite sounds are stored under your Discord user ID. Those and the user ID stay until you ask us to delete
+          them, or remove the favourites yourself.
         </li>
       </ul>
 
       <h2>Settings and logs</h2>
       <p>
         We store each server's settings: whether auto-join and voice clips are on, and the IDs of the channels chosen for
-        them. The bot's logs can include Discord user, server and channel IDs, for example when a trigger phrase is
+        them and of the soundboard manager role. The bot's logs can include Discord user, server and channel IDs, for example when a trigger phrase is
         heard or something goes wrong. If detailed logging is turned on to fix a problem, they can also include text of what was
         said while voice clips are on.
       </p>
@@ -78,7 +92,7 @@
         <li>Delete a sound from the soundboard to remove it from the database.</li>
         <li>
           Server admins can turn off auto-join and voice clips. Removing the bot stops all recording, but doesn't delete
-          uploaded sounds or settings. Contact us to have those deleted.
+          uploaded sounds, settings, histories or stored user IDs. Contact us to have those deleted.
         </li>
       </ul>
 

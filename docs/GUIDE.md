@@ -275,7 +275,8 @@ channel has emptied.
 
 `/autojoin` and `/voiceclip`'s enabled/disabled state, the excluded-channel
 list, and the configured clip-post channel are the only state that needs to
-survive a restart (recording buffers are intentionally ephemeral).
+survive a restart (recording buffers are intentionally ephemeral), along with
+the ID of the soundboard's manager role (`soundboardRoleId`).
 `store/settingsStore.ts` keeps an in-memory `Record<guildId, GuildSettings>`
 that's read from `<DATA_DIR>/settings.json` on startup and rewritten (via
 write-to-temp-file-then-rename, so a crash mid-write can't corrupt it) after
@@ -524,7 +525,8 @@ Per-server, once the bot is configured:
    chime `/voiceclip` plays back when it hears "please clip that" — without it,
    recording and `/clip` still work fine, you just lose that audio cue. Add
    **Send Messages** too if you want `/voiceclip` to be able to post in
-   voice channels' own text chat. You can generate this URL from
+   voice channels' own text chat, and **Manage Roles** if you want the bot to
+   create the [soundboard](#13-soundboard-activity)'s manager role. You can generate this URL from
    **OAuth2 → URL Generator** in the portal.
 4. **Install dependencies:**
    ```bash
@@ -584,6 +586,7 @@ these.
 | `VERBOSE` (or the `--verbose` CLI flag, e.g. `npm start -- --verbose`) |  | off | Logs every transcript the transcription check produces via `debugLog` (`src/log.ts`), not just the ones that match a trigger phrase - noisy, for debugging missed/garbled phrases. Detections and errors always log regardless. |
 | `FIREBASE_DATABASE_URL`  |          | —         | Address of the soundboard's Realtime Database. The soundboard is off unless this and the next are set — see [§13](#13-soundboard-activity). |
 | `FIREBASE_SERVICE_ACCOUNT_PATH` |   | —         | Path to the Firebase service account key file the bot signs in with. |
+| `CLIENT_SECRET`          |          | —         | The application's OAuth2 client secret. Lets people sign in to the soundboard, which managing sounds, favourites and the history need; playing works without it. |
 
 ## 9. Command reference
 
@@ -647,9 +650,17 @@ and [§6](#6-voiceclip-clip-that-setup)):
 
 ### `/soundboard`
 
-Opens the soundboard Activity, where sounds are uploaded, previewed, played
-and deleted (see [§13](#13-soundboard-activity)). Replies that it isn't set up
-if the bot has no Firebase settings.
+Opens the soundboard Activity, where sounds are played, previewed and managed
+(see [§13](#13-soundboard-activity)). Replies that it isn't set up if the bot
+has no Firebase settings.
+
+### `/soundboard-role`
+
+Creates the **Soundboard Manager** role, or says which role it is if the server
+already has one. Only people with that role can add, change, reorder or delete
+sounds. The bot creates it by itself when it joins a server, so this is for
+servers it was already in. Needs the bot to have **Manage Roles**. By default
+only members with **Manage Roles** can use the command.
 
 ## 10. Running in production
 
@@ -818,6 +829,13 @@ The bot didn't pick the press up within 5 seconds. Check it's running and that
 its log says `Soundboard is listening for plays from the Activity.` If it says
 the soundboard is off, check the two `FIREBASE_*` settings.
 
+**Nobody can manage sounds.**
+The message under the soundboard says why. No role yet: run
+`/soundboard-role`. Not set up to check roles: set `CLIENT_SECRET` and restart
+the bot. Discord sign-in didn't finish: check the OAuth2 redirect in step 5 of
+[§13](#13-soundboard-activity). Couldn't check your role: the bot's log has the
+reason, most often a wrong `CLIENT_SECRET`. Server admins need the role too.
+
 **The soundboard stays on "Connecting…" or can't sign in.**
 Usually a URL mapping in the Developer Portal is missing or misspelled, or
 anonymous sign-in isn't on. See steps 2 and 5 in
@@ -838,6 +856,7 @@ src/
     autojoin.ts
     voiceclip.ts
     soundboard.ts           opens the soundboard Activity
+    soundboardRole.ts       creates the soundboard's manager role
   voice/
     connect.ts             shared "join channel + start recording" helper
     recorder.ts             GuildRecording: per-guild subscription lifecycle
@@ -852,6 +871,11 @@ src/
   soundboard/
     firebase.ts              the database connection
     playListener.ts          picks up play requests
+    accessListener.ts        tells the Activity who someone is and if they may change sounds
+    playHistory.ts           records who played what, and deletes old history
+    people.ts                finds the member behind a Firebase sign-in
+    managerRole.ts           finds or creates the manager role
+    forEachGuild.ts          runs a listener for every server the bot is in
     clipCache.ts             downloads clips to the temp folder
     decodeAudio.ts           ffmpeg decode of uploaded files
   store/
@@ -859,6 +883,7 @@ src/
 assets/
   clip-notify.pcm            confirmation chime (raw 48kHz/stereo/16-bit PCM)
 activity/                    the soundboard Activity, a separate package
+art/                         the images uploaded to the Developer Portal
 test/                        rules and soundboard tests (npm test)
 database.rules.json          who can read and write what in Firebase
 firebase.json, netlify.toml  deployment settings
@@ -922,8 +947,12 @@ with `ffmpeg -f s16le -ar 48000 -ac 2 -i assets/clip-notify.pcm -af astats
 
 ## 13. Soundboard Activity
 
-A Discord Activity where anyone in a voice channel can upload sounds and
-play them into the call. It's off until it's set up; the rest of the bot
+A Discord Activity where anyone in a voice channel can search sounds and play
+them into the call, star favourites to keep them at the top, and see who played what
+and where under **History**. People with the **Soundboard Manager** role can also press
+**Manage** to add, rename, reorder and delete sounds, pick an emoji for them,
+and replace their audio, and see who added, changed or deleted what, under
+**History → Changes** and in each sound's edit window. It's off until it's set up; the rest of the bot
 doesn't need it.
 
 ### How it fits together
@@ -933,12 +962,33 @@ other. A Firebase Realtime Database is the only link:
 
 | Path | Content | Written by |
 |---|---|---|
-| `clips/<server>/<clip>` | `name`, `seconds`, `size`, `addedAt` | Activity |
-| `audio/<server>/<clip>` | The file, as base64. Kept apart so listing clips stays small. | Activity, together with `clips` |
-| `plays/<server>/<play>` | `clipId`, `channelId`, `at` | Activity. The bot removes it when it picks it up, or briefly puts an `error` there. |
+| `clips/<server>/<clip>` | `name`, `seconds`, `size`, `addedAt` (when the audio last changed), and optionally `emoji` and `order` | Activity, for managers |
+| `audio/<server>/<clip>` | The file, as base64. Kept apart so listing clips stays small. | Activity, for managers, together with `clips` |
+| `plays/<server>/<play>` | `clipId`, `channelId`, `at`, `uid` | Activity. The bot removes it when it picks it up, or briefly puts an `error` there. |
+| `history/<server>/<id>` | Who played what: `clipId`, `name`, `by`, `channel`, `at`. Kept for 7 days. | Bot |
+| `changes/<server>/<id>` | Who changed what: `clipId`, `action`, `name`, `was`, `audio`, `emoji`, `by`, `at`. Kept for 60 days. | Activity, for managers, together with `clips`. The bot deletes old ones. |
+| `lastChange/<server>/<uid>` | The ID of a manager's newest entry in `changes`, so the rules can find it | Activity, together with `changes` |
+| `favourites/<user>/<server>/<clip>` | `true`, under the Discord user ID, so they're the same on every device | Activity |
+| `checks/<server>/<uid>` | `at`, and a Discord sign-in `code` if needed: "who am I, and may I change sounds?" | Activity. The bot removes it. |
+| `access/<server>/<uid>` | The answer: `canEdit`, `reason`, `role`, `name`, `at` | Bot |
+| `links/<uid>` | The Discord user ID behind a Firebase sign-in | Bot. Only that sign-in can read it. |
 
 `database.rules.json` enforces that shape and the limits (2 MB and 60 seconds
 per clip).
+
+**Who may change sounds.** Firebase sign-in is anonymous, so on opening the
+Activity also asks the person to sign in with Discord, once, and passes the
+resulting code to the bot. The bot trades it for their user ID with
+`CLIENT_SECRET`, looks up their roles, and writes the answer to `access`. The
+database rules only accept changes to sounds while that answer says yes and is
+under 5 minutes old. The Activity asks again every 2 minutes, so taking the role
+away takes effect within 5.
+
+**Who did what.** The rules refuse a change to a sound unless an entry in
+`changes` that matches it is written along with it, under the name the bot gave
+that person. Moving sounds isn't recorded. The bot writes `history` itself, once
+a sound has started. Someone who didn't sign in shows up as "Someone", and
+channels @everyone can't see as "a private channel".
 
 What the bot does with a press (`src/soundboard/`, `voice/channelVisits.ts`,
 `voice/mixPlayer.ts`):
@@ -977,7 +1027,9 @@ enough, with no card.
    **Generate new private key**. Keep the file out of git: it gives full
    access to the project. In the bot's `.env`, set
    `FIREBASE_SERVICE_ACCOUNT_PATH` to the file and `FIREBASE_DATABASE_URL` to
-   the database's address.
+   the database's address. Also set `CLIENT_SECRET`, from **OAuth2** in the
+   [Developer Portal](https://discord.com/developers/applications). It's a
+   secret too, and belongs only here, not on Netlify.
 4. **Netlify.** Create a site from this repository. `netlify.toml` already has
    the build settings. Add these environment variables, then deploy:
 
@@ -1000,18 +1052,31 @@ enough, with no card.
    | `/googleapis/{sub}` | `{sub}.googleapis.com` |
    | `/firebase/{sub}` | `{sub}.<region>.firebasedatabase.app` |
 
-   `<region>` is in your database's address, for example `asia-southeast1`. If
-   the portal asks for an OAuth2 redirect, `https://127.0.0.1` will do; the
-   Activity doesn't use it.
+   `<region>` is in your database's address, for example `asia-southeast1`.
+   Under **OAuth2 → Redirects**, add `https://127.0.0.1`. Discord wants one
+   before it lets an Activity sign people in, though nothing is sent there.
 6. **Restart the bot** and run `npm run deploy-commands`. Join a voice channel
    and use `/soundboard`, or pick the app from the Activities menu.
+7. **Artwork.** The images in `art/` go in the Developer Portal: `icon.png` under
+   **General Information** and **Bot**, `bot-banner.png` under **Bot**, and
+   `cover.png`, `background.png` and `preview.mp4` under **Activities → Art
+   Assets**. The page's own copy of the logo is `activity/logo.svg`.
+8. **The manager role.** The bot creates **Soundboard Manager** when it joins a
+   server, if it has **Manage Roles**. In servers it's already in, run
+   `/soundboard-role`. Then give the role to whoever should manage the sounds.
+   It has no other permissions, and can be renamed.
+
+When you update from a version without the role, deploy the rules, the page and
+the bot together: the old page can't add or delete sounds under the new rules.
 
 ### Limits
 
-- **Access is weakly protected.** The Activity signs in anonymously, so
-  someone who takes the public Firebase config out of the page and knows a
-  server's ID could add, delete or play that server's clips. The bot's checks
-  limit that but don't prevent it.
+- **Only changes are protected by the role.** Someone who takes the public
+  Firebase config out of the page and knows a server's ID could list, download
+  or play that server's clips, but not change them. The bot only plays into
+  channels with someone in them.
+- **Anyone who can give out the role decides who manages sounds.** Without the
+  bot running, nobody can change them, because it checks the role.
 - **The free plan** stores 1 GB and allows 360 MB of downloads a day.
   Previews and the bot's downloads both count.
 
@@ -1020,4 +1085,6 @@ enough, with no card.
 `npm test` runs the database rules and the bot's side against the Firebase
 emulator (needs Java), with a stand-in for Discord's voice connection. To try
 the page without Discord, build it with `FIREBASE_EMULATORS=true`, serve
-`activity/dist`, and add `?guild=<id>&channel=<id>` to the address.
+`activity/dist`, and add `?guild=<id>&channel=<id>&code=<code>` to the
+address. `code` stands in for the Discord sign-in, so managing sounds needs a bot
+whose Discord is faked too.
