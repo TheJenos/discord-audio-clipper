@@ -45,6 +45,7 @@ let emoji: string | null = null;
 let file: File | null = null;
 let busy = false;
 let confirmTimer: number | undefined;
+let paused = false;
 
 export const isEditorOpen = () => dialog.open;
 
@@ -87,13 +88,26 @@ async function showChanges(): Promise<void> {
 }
 
 export function closeEditor(): void {
+  paused = false;
   dialog.close();
+}
+
+/** Puts the window away, keeping what's in it for resumeEditor(). */
+export function pauseEditor(): void {
+  if (!dialog.open) return;
+  paused = true;
+  dialog.close();
+}
+
+export function resumeEditor(): void {
+  if (paused) dialog.showModal();
+  paused = false;
 }
 
 /** A file picked, or dropped anywhere on the page. */
 export function setFile(next: File | null): void {
   // Not halfway through saving another one.
-  if (busy && dialog.open) return;
+  if (busy && (dialog.open || paused)) return;
   if (sound.isPlaying(LISTEN_KEY)) sound.stop();
   file = next;
   fileInput.value = '';
@@ -169,7 +183,7 @@ async function change(action: () => Promise<string>): Promise<void> {
   errorLine.textContent = '';
   try {
     const done = await action();
-    dialog.close();
+    closeEditor();
     showToast(done);
   } catch (err) {
     errorLine.textContent = errorMessage(err);

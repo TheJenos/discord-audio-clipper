@@ -654,6 +654,10 @@ Opens the soundboard Activity, where sounds are played, previewed and managed
 (see [§13](#13-soundboard-activity)). Replies that it isn't set up if the bot
 has no Firebase settings.
 
+In Discord's small floating (picture-in-picture) window, the Activity shows only
+the sounds, favourites first, and on desktop and web they can be played from
+there.
+
 ### `/soundboard-role`
 
 Creates the **Soundboard Manager** role, or says which role it is if the server

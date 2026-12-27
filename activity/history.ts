@@ -101,6 +101,10 @@ async function show(tab: Tab): Promise<void> {
   }
 }
 
+export function closeHistory(): void {
+  dialog.close();
+}
+
 export function setUpHistory(guild: string): void {
   guildId = guild;
   element('open-history').addEventListener('click', () => {
@@ -110,7 +114,7 @@ export function setUpHistory(guild: string): void {
   });
   tabs.plays.addEventListener('click', () => void show('plays'));
   tabs.changes.addEventListener('click', () => void show('changes'));
-  element('history-close').addEventListener('click', () => dialog.close());
+  element('history-close').addEventListener('click', closeHistory);
   dialog.addEventListener('close', () => {
     showing++;
     stopWatching();

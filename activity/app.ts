@@ -1,12 +1,21 @@
 import './proxy';
-import { DiscordSDK } from '@discord/embedded-app-sdk';
+import { Common, DiscordSDK, Events } from '@discord/embedded-app-sdk';
 import Sortable from 'sortablejs';
 import { requireAccess, requireMember, startAccess } from './access';
 import { attempt, element, errorMessage, formatSeconds, showToast, simplify } from './dom';
-import { DEFAULT_EMOJI, closeEditor, isEditorOpen, openEditor, setFile, setUpEditor } from './editor';
+import {
+  DEFAULT_EMOJI,
+  closeEditor,
+  isEditorOpen,
+  openEditor,
+  pauseEditor,
+  resumeEditor,
+  setFile,
+  setUpEditor,
+} from './editor';
 import * as firebase from './firebase';
 import type { Clip } from './firebase';
-import { setUpHistory } from './history';
+import { closeHistory, setUpHistory } from './history';
 import * as sound from './sound';
 
 const CONNECT_TIMEOUT_MS = 15_000;
@@ -25,6 +34,8 @@ let channelId = '';
 let clips: Clip[] | null = null;
 let connected = false;
 let managing = false;
+/** In Discord's small floating window, which only has room for playing. */
+let inPip = false;
 let dragging = false;
 let sortable: Sortable;
 /** Who this is on Discord. Favourites are kept under it, so they're the same on every device. */
@@ -92,22 +103,24 @@ function makeSpan(className: string, text: string): HTMLSpanElement {
   return span;
 }
 
+const isManaging = () => managing && !inPip;
+
 function makeCard(clip: Clip): HTMLLIElement {
   const item = document.createElement('li');
   item.dataset.id = clip.id;
 
   const main = makeButton(
     'main',
-    managing ? `Edit ${clip.name}` : `Play ${clip.name} in voice`,
+    isManaging() ? `Edit ${clip.name}` : `Play ${clip.name} in voice`,
     `main:${clip.id}`,
-    () => (managing ? openEditor(clip) : void playInVoice(clip))
+    () => (isManaging() ? openEditor(clip) : void playInVoice(clip))
   );
   const length = document.createElement('small');
   length.textContent = formatSeconds(clip.seconds);
   main.append(makeSpan('emoji', clip.emoji ?? DEFAULT_EMOJI), makeSpan('title', clip.name), length);
   item.append(main);
 
-  if (managing) {
+  if (isManaging()) {
     if (isSearching()) return item;
     const handle = makeCorner('drag', `Move ${clip.name}. Drag it or use the arrow keys`, `drag:${clip.id}`, () => {});
     handle.addEventListener('keydown', (event) => {
@@ -117,6 +130,20 @@ function makeCard(clip: Clip): HTMLLIElement {
       moveBy(clip, step);
     });
     item.append(handle);
+    return item;
+  }
+
+  item.classList.toggle('sending', sending.has(clip.id));
+  const startedAt = playing.get(clip.id);
+  if (startedAt !== undefined) {
+    item.classList.add('playing');
+    item.style.setProperty('--length', `${clip.seconds}s`);
+    // Negative: how far along it already is.
+    item.style.setProperty('--started', `${startedAt - Date.now()}ms`);
+  }
+  if (inPip) {
+    // Long names are cut short there.
+    main.title = clip.name;
     return item;
   }
 
@@ -139,33 +166,26 @@ function makeCard(clip: Clip): HTMLLIElement {
   star.classList.add('star');
   star.classList.toggle('on', isFavourite);
   item.append(listen, star);
-
-  item.classList.toggle('sending', sending.has(clip.id));
-  const startedAt = playing.get(clip.id);
-  if (startedAt !== undefined) {
-    item.classList.add('playing');
-    item.style.setProperty('--length', `${clip.seconds}s`);
-    // Negative: how far along it already is.
-    item.style.setProperty('--started', `${startedAt - Date.now()}ms`);
-  }
   return item;
 }
 
-const isSearching = () => searchInput.value.trim() !== '';
+// The search box isn't shown in the small window, so what's in it doesn't count there.
+const getSearch = () => (inPip ? '' : searchInput.value.trim());
+const isSearching = () => getSearch() !== '';
 
 function render(): void {
   // Cards can't be replaced mid-drag. Dropping them renders again.
   if (!clips || dragging) return;
   const focusedKey = (document.activeElement as HTMLElement | null)?.dataset.key;
 
-  const typed = searchInput.value.trim();
+  const typed = getSearch();
   const shown = clips.filter((clip) => simplify(clip.name).includes(simplify(typed)) || clip.emoji === typed);
   // Not while managing, which arranges the order everyone else sees.
-  if (!managing) shown.sort((a, b) => Number(favourites.has(b.id)) - Number(favourites.has(a.id)));
+  if (!isManaging()) shown.sort((a, b) => Number(favourites.has(b.id)) - Number(favourites.has(a.id)));
   clipList.replaceChildren(...shown.map(makeCard));
 
-  document.body.classList.toggle('managing', managing);
-  sortable.option('disabled', !managing || isSearching());
+  document.body.classList.toggle('managing', isManaging());
+  sortable.option('disabled', !isManaging() || isSearching());
   tools.hidden = !managing;
   hint.textContent = isSearching() ? 'Clear the search to rearrange.' : 'Select a sound to edit it. Drag to rearrange.';
   hint.hidden = clips.length === 0;
@@ -176,7 +196,13 @@ function render(): void {
 
   if (!connected) showNotice('Reconnecting…');
   else if (clips.length === 0) {
-    showNotice(managing ? 'No sounds yet. Add the first one.' : 'No sounds yet. Press Manage to add some.');
+    showNotice(
+      inPip
+        ? 'No sounds yet. Open the soundboard to add some.'
+        : managing
+          ? 'No sounds yet. Add the first one.'
+          : 'No sounds yet. Press Manage to add some.'
+    );
   } else showNotice(shown.length === 0 ? `No sounds match “${typed}”.` : '');
 
   if (focusedKey) {
@@ -376,14 +402,40 @@ function listen(): void {
   });
 }
 
+function setPip(next: boolean): void {
+  if (inPip === next) return;
+  if (next) {
+    // Open windows would cover it. An unfinished edit is back when it's full size again.
+    pauseEditor();
+    closeHistory();
+  }
+  inPip = next;
+  document.body.classList.toggle('pip', inPip);
+  render();
+  window.scrollTo(0, 0);
+  if (!next) resumeEditor();
+}
+
+function watchLayout(sdk: DiscordSDK): void {
+  sdk
+    .subscribe(Events.ACTIVITY_LAYOUT_MODE_UPDATE, ({ layout_mode }) => {
+      setPip(layout_mode === Common.LayoutModeTypeObject.PIP);
+    })
+    .catch(() => {});
+  // Lets sounds be played from the small window. Not on phones, where it's only for looking.
+  sdk.commands.setConfig({ use_interactive_pip: true }).catch(() => {});
+}
+
 async function locate(): Promise<{ guildId: string | null; channelId: string | null; sdk: DiscordSDK | null }> {
   const query = new URLSearchParams(location.search);
-  if (BUILD.emulators) return { guildId: query.get('guild'), channelId: query.get('channel'), sdk: null };
+  // With a frame_id, a test page is standing in for Discord.
+  if (BUILD.emulators && !query.has('frame_id')) return { guildId: query.get('guild'), channelId: query.get('channel'), sdk: null };
   if (!query.has('frame_id')) {
     throw new Error('Open this from Discord: use /soundboard, or the Activities menu in a voice channel.');
   }
   const sdk = new DiscordSDK(BUILD.clientId);
   await sdk.ready();
+  watchLayout(sdk);
   return { guildId: sdk.guildId, channelId: sdk.channelId, sdk };
 }
 
