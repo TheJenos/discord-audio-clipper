@@ -20,6 +20,19 @@ const PEAK = 32767;
 // How much of the way back to full volume the limiter recovers per frame.
 const LIMITER_RELEASE = 0.05;
 
+function createEncoder(): OpusScript {
+  const encoder = new OpusScript(SAMPLE_RATE, CHANNELS, OpusScript.Application.AUDIO);
+  encoder.encoderCTL(OPUS_SET_BITRATE, BITRATE);
+  return encoder;
+}
+
+/** The first encoder and packet are slow to make. Doing it early keeps that out of the first sound. */
+export function warmUpEncoder(): void {
+  const encoder = createEncoder();
+  encoder.encode(Buffer.alloc(FRAME_VALUES * 2), FRAME_SAMPLES);
+  encoder.delete();
+}
+
 interface Sound {
   samples: Int16Array;
   position: number;
@@ -115,10 +128,7 @@ class MixPlayer {
 
     const frame = Buffer.alloc(FRAME_VALUES * 2);
     for (let i = 0; i < FRAME_VALUES; i++) frame.writeInt16LE(Math.trunc(mix[i] * this.gain), i * 2);
-    if (!this.encoder) {
-      this.encoder = new OpusScript(SAMPLE_RATE, CHANNELS, OpusScript.Application.AUDIO);
-      this.encoder.encoderCTL(OPUS_SET_BITRATE, BITRATE);
-    }
+    this.encoder ??= createEncoder();
     return this.encoder.encode(frame, FRAME_SAMPLES);
   }
 

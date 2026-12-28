@@ -1,7 +1,8 @@
 import type { Client, Guild } from 'discord.js';
 import type { DataSnapshot, Database } from 'firebase-admin/database';
 import { PlaybackError, playInChannel } from '../voice/channelVisits';
-import { loadClip, startSweeping } from './clipCache';
+import { warmUpEncoder } from '../voice/mixPlayer';
+import { loadClip, startSweeping, unwatchClips, watchClips } from './clipCache';
 import { startAccessListener } from './accessListener';
 import { getSoundboardDatabase } from './firebase';
 import { forEachGuild } from './forEachGuild';
@@ -41,6 +42,7 @@ export function startPlayListener(client: Client<true>): void {
     return;
   }
   startSweeping();
+  warmUpEncoder();
 
   let serverTimeOffset = 0;
   database.ref('.info/serverTimeOffset').on('value', (offset) => { serverTimeOffset = offset.val() ?? 0; });
@@ -53,7 +55,11 @@ export function startPlayListener(client: Client<true>): void {
     ref.on('child_added', onRequest, (err) => {
       console.error(`Lost the soundboard play requests for guild ${guild.id}:`, err);
     });
-    return () => ref.off('child_added', onRequest);
+    watchClips(guild.id);
+    return () => {
+      ref.off('child_added', onRequest);
+      unwatchClips(guild.id);
+    };
   });
   startAccessListener(client, database);
   startTrimmingHistory(client, database);

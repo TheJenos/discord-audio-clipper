@@ -2,7 +2,7 @@ import { joinVoiceChannel, VoiceConnectionStatus, entersState, getVoiceConnectio
 import type { VoiceBasedChannel } from 'discord.js';
 import * as recorder from './recorder';
 import { attachWakeWordHandler } from './wakeClip';
-import { unwatchClips, watchClips } from '../soundboard/clipCache';
+import { refreshClips } from '../soundboard/clipCache';
 
 const CONNECT_TIMEOUT_MS = 15_000;
 const MOVE_TIMEOUT_MS = 15_000;
@@ -76,11 +76,6 @@ export async function connectAndRecord(channel: VoiceBasedChannel): Promise<Voic
   attachWakeWordHandler(channel, recording);
 
   // Have every soundboard clip on disk before anyone presses one.
-  if (connection !== existing) {
-    connection.on('stateChange', (_old, { status }) => {
-      if (status === VoiceConnectionStatus.Destroyed) unwatchClips(guildId);
-    });
-  }
-  watchClips(guildId);
+  refreshClips(guildId);
   return connection;
 }

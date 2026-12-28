@@ -895,6 +895,7 @@ src/
     forEachGuild.ts          runs a listener for every server the bot is in
     clipCache.ts             downloads clips to the temp folder
     decodeAudio.ts           ffmpeg decode of uploaded files
+    leadingSilence.ts        skips the silence clips start with
   store/
     settingsStore.ts         JSON-backed per-guild settings
 assets/
@@ -1020,10 +1021,11 @@ What the bot does with a press (`src/soundboard/`, `voice/channelVisits.ts`,
 - It ignores requests more than 15 seconds old, and ones for a channel with
   nobody in it.
 
-When the bot joins a channel it downloads all of that server's clips to
-`discord-soundboard/` in the OS temp folder, so sounds start without a wait.
-Files not downloaded or played for a day are deleted, and fetched again if
-they're needed.
+When the bot starts it downloads every server's clips to `discord-soundboard/`
+in the OS temp folder, so sounds start without a wait. Files not downloaded or
+played for a day are deleted, and fetched again when the bot joins a channel
+there or someone plays them. Silence at the start of a clip is skipped when it
+plays (`leadingSilence.ts`); the uploaded file isn't changed.
 
 ### Setup
 

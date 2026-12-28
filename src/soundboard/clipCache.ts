@@ -4,17 +4,19 @@ import path from 'node:path';
 import type { DataSnapshot } from 'firebase-admin/database';
 import { decodeAudio } from './decodeAudio';
 import { getSoundboardDatabase } from './firebase';
+import { skipLeadingSilence } from './leadingSilence';
 
 // Clips live in Firebase. This keeps decoded copies in the OS temp directory
 // so a press plays without waiting on a download: everything in a server is
-// fetched as soon as the bot joins a channel there, and files are thrown away
-// a day after they were last downloaded or played.
+// fetched when the bot starts, and again when it joins a channel there if it's
+// gone. Files are thrown away a day after they were last downloaded or played.
 
 const CACHE_DIR = path.join(os.tmpdir(), 'discord-soundboard');
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 const MAX_CLIP_SECONDS = 60;
 const MAX_CONCURRENT_DOWNLOADS = 3;
+const MAX_LOADED_BYTES = 64 * 1024 * 1024;
 
 const isSafeId = (id: string) => /^[A-Za-z0-9_-]{1,64}$/.test(id);
 
@@ -69,10 +71,22 @@ async function ensureCached(guildId: string, clipId: string, version: unknown): 
   return target;
 }
 
-// Lets overlapping plays of one clip share its samples in memory.
-const loaded = new Map<string, WeakRef<Buffer>>();
+// Recently played clips, oldest first, so pressing one again doesn't read the disk.
+const loaded = new Map<string, Buffer>();
 
-/** The clip's 48kHz/stereo/16-bit PCM. */
+function keepLoaded(file: string, pcm: Buffer): void {
+  loaded.delete(file);
+  loaded.set(file, pcm);
+  let total = 0;
+  for (const { byteLength } of loaded.values()) total += byteLength;
+  for (const [oldest, { byteLength }] of loaded) {
+    if (total <= MAX_LOADED_BYTES) break;
+    loaded.delete(oldest);
+    total -= byteLength;
+  }
+}
+
+/** The clip's 48kHz/stereo/16-bit PCM, from where its sound begins. */
 export async function loadClip(guildId: string, clipId: string): Promise<Buffer> {
   const version = watched.get(guildId)?.versions.get(clipId) ?? (await fetchVersion(guildId, clipId));
   const file = await ensureCached(guildId, clipId, version);
@@ -80,10 +94,8 @@ export async function loadClip(guildId: string, clipId: string): Promise<Buffer>
   // The modification time is what sweep() measures age by.
   await fs.promises.utimes(file, now, now).catch(() => {});
 
-  const shared = loaded.get(file)?.deref();
-  if (shared) return shared;
-  const pcm = await fs.promises.readFile(file);
-  loaded.set(file, new WeakRef(pcm));
+  const pcm = loaded.get(file) ?? skipLeadingSilence(await fs.promises.readFile(file));
+  keepLoaded(file, pcm);
   return pcm;
 }
 
@@ -99,6 +111,17 @@ function forgetClip(guildId: string, clipId: string, version: number): void {
 }
 
 const watched = new Map<string, { versions: Map<string, number>; stop: () => void }>();
+
+function preDownload(guildId: string, clipId: string, version: number): void {
+  ensureCached(guildId, clipId, version).catch((err) => {
+    console.error(`Could not pre-download soundboard clip ${clipId} in guild ${guildId}:`, err);
+  });
+}
+
+/** Downloads again whichever of a watched server's clips have been thrown away. */
+export function refreshClips(guildId: string): void {
+  for (const [clipId, version] of watched.get(guildId)?.versions ?? []) preDownload(guildId, clipId, version);
+}
 
 /** Downloads all of a server's clips, then keeps up with changes to them until unwatched. */
 export function watchClips(guildId: string): void {
@@ -120,9 +143,7 @@ export function watchClips(guildId: string): void {
     if (versions.get(clip.key) === version) return;
     onRemoved(clip);
     versions.set(clip.key, version);
-    ensureCached(guildId, clip.key, version).catch((err) => {
-      console.error(`Could not pre-download soundboard clip ${clip.key} in guild ${guildId}:`, err);
-    });
+    preDownload(guildId, clip.key, version);
   };
   const onError = (err: Error) => console.error(`Lost the soundboard clip list for guild ${guildId}:`, err);
   ref.on('child_added', onAddedOrChanged, onError);

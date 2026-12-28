@@ -16,6 +16,7 @@ const { connections, settings, sleep, makeGuild, guilds } = require('./fakeDisco
 const { getSoundboardDatabase } = require('../dist/soundboard/firebase');
 const { startPlayListener } = require('../dist/soundboard/playListener');
 const { sweep } = require('../dist/soundboard/clipCache');
+const { skipLeadingSilence } = require('../dist/soundboard/leadingSilence');
 const visits = require('../dist/voice/channelVisits');
 const recorder = require('../dist/voice/recorder');
 const { playClipNotification } = require('../dist/voice/notifySound');
@@ -119,6 +120,41 @@ test('joining downloads every clip, new uploads follow, deletions are removed', 
   await db.ref(`audio/${guild.id}/low`).remove();
   await press('low', guild.A);
   await until(() => guild.A.heard.length > 20, 'cached play');
+});
+
+test('clips are downloaded before the bot joins anything, and again on joining if deleted', async () => {
+  await until(() => fs.existsSync(cached('low')) && fs.existsSync(cached('high')), 'download at start');
+  assert.equal(connections.has(guild.id), false);
+  fs.rmSync(cached('high'));
+  await visits.joinToStay(guild.A);
+  await until(() => fs.existsSync(cached('high')), 'downloaded again');
+});
+
+test('silence at the start of a clip is skipped', async () => {
+  const tone = wav(450, 0.5);
+  const silence = Buffer.alloc(48000 * 2 * 0.6);
+  const late = Buffer.concat([tone.subarray(0, 44), silence, tone.subarray(44)]);
+  late.writeUInt32LE(late.length - 8, 4); late.writeUInt32LE(late.length - 44, 40);
+  await addClip('late', late);
+  await visits.joinToStay(guild.A);
+  await until(() => fs.existsSync(cached('late')), 'pre-download');
+  await press('late', guild.A);
+  await until(() => guild.A.heard.length > 0, 'audio');
+  await sleep(900);
+  assert.ok(guild.A.heard.length < 35, `${guild.A.heard.length} frames, not the full 55`);
+  assert.ok(strength(guild.A, 450, 3, 15) > 4000, 'heard from the start');
+});
+
+test('only silence before the sound is skipped', () => {
+  const pcm = (...values) => Buffer.from(new Int16Array(values.flatMap((value) => [value, value])).buffer);
+  const zeros = (count) => Array(count).fill(0);
+  const LEAD = 480; // 10ms
+  assert.equal(skipLeadingSilence(pcm(...zeros(5000), 9000, 0, 0)).length, (LEAD + 3) * 4);
+  assert.equal(skipLeadingSilence(pcm(...zeros(5000), 40, 0, 0)).length, (LEAD + 3) * 4, 'quiet clips too');
+  assert.equal(skipLeadingSilence(pcm(...zeros(100), 9000)).length, 101 * 4, 'too short to matter');
+  assert.equal(skipLeadingSilence(pcm(9000, ...zeros(5000))).length, 5001 * 4, 'the end is kept');
+  assert.equal(skipLeadingSilence(pcm(...zeros(1000))).length, 1000 * 4, 'all silent');
+  assert.equal(skipLeadingSilence(Buffer.alloc(0)).length, 0);
 });
 
 test('replaced audio is used, while renaming downloads nothing', async () => {
