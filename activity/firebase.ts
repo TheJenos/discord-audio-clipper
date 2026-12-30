@@ -25,6 +25,8 @@ import {
   update,
 } from 'firebase/database';
 
+import type { Instant } from './instants';
+
 export interface Clip {
   id: string;
   name: string;
@@ -229,6 +231,23 @@ export function watchFavourites(userId: string, guildId: string, onChange: (clip
 
 export async function setFavourite(userId: string, guildId: string, clipId: string, on: boolean): Promise<void> {
   await set(ref(database, `favourites/${userId}/${guildId}/${clipId}`), on || null);
+}
+
+const toKey = (file: string) => file.replaceAll('.', ',');
+const fromKey = (key: string) => key.replaceAll(',', '.');
+
+/** This person's favourites on MyInstants, newest first. */
+export function watchInstantFavourites(userId: string, onChange: (instants: Instant[]) => void): () => void {
+  return onValue(ref(database, `instantFavourites/${userId}`), (snapshot) => {
+    const saved = Object.entries((snapshot.val() ?? {}) as Record<string, { name: string; color: string; at: number }>);
+    onChange(
+      saved.sort(([, a], [, b]) => b.at - a.at).map(([key, { name, color }]) => ({ file: fromKey(key), name, color }))
+    );
+  });
+}
+
+export async function setInstantFavourite(userId: string, { file, name, color }: Instant, on: boolean): Promise<void> {
+  await set(ref(database, `instantFavourites/${userId}/${toKey(file)}`), on ? { name, color, at: serverTimestamp() } : null);
 }
 
 export async function getAudio(guildId: string, clipId: string): Promise<string> {

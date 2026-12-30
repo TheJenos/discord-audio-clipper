@@ -60,6 +60,7 @@ let sortable: Sortable;
 /** Who this is on Discord. Favourites are kept under it, so they're the same on every device. */
 let userId: string | null = null;
 let favourites = new Set<string>();
+let instantFavourites: Instant[] = [];
 /** How many presses of each sound the bot hasn't picked up yet. */
 const sending = new Map<string, number>();
 /** When the bot last picked up each sound that should still be playing. */
@@ -134,16 +135,19 @@ function makeCard(clip: Clip): HTMLLIElement {
   }
 
   const isFavourite = favourites.has(clip.id);
-  const star = makeCorner(
-    'star',
-    isFavourite ? `Remove ${clip.name} from your favourites` : `Add ${clip.name} to your favourites`,
-    `star:${clip.id}`,
-    () => void toggleFavourite(clip)
+  item.append(
+    makeListen(clip.id, clip.name, () => getAudio(clip)),
+    makeStar(clip.id, clip.name, isFavourite, (user) => firebase.setFavourite(user, guildId, clip.id, !isFavourite))
   );
-  star.classList.add('low', 'star');
-  star.classList.toggle('on', isFavourite);
-  item.append(makeListen(clip.id, clip.name, () => getAudio(clip)), star);
   return item;
+}
+
+function makeStar(key: string, name: string, on: boolean, toggle: (userId: string) => Promise<void>): HTMLButtonElement {
+  const label = on ? `Remove ${name} from your favourites` : `Add ${name} to your favourites`;
+  const star = makeCorner('star', label, `star:${key}`, () => void changeFavourite(toggle));
+  star.classList.add('low', 'star');
+  star.classList.toggle('on', on);
+  return star;
 }
 
 function makeListen(key: string, name: string, fetchAudio: () => Promise<ArrayBuffer>): HTMLButtonElement {
@@ -174,10 +178,14 @@ function makeInstantCard(instant: Instant): HTMLLIElement {
   item.classList.toggle('picked', playing.has(key));
   if (inPip) return item;
 
-  item.append(makeListen(key, name, async () => (await getInstantAudio(file)).arrayBuffer()));
+  const isFavourite = instantFavourites.some((favourite) => favourite.file === file);
+  item.append(
+    makeListen(key, name, async () => (await getInstantAudio(file)).arrayBuffer()),
+    makeStar(key, name, isFavourite, (user) => firebase.setInstantFavourite(user, instant, !isFavourite))
+  );
   if (canEdit()) {
     const add = makeCorner('add', `Add ${name} to the soundboard`, `add:${key}`, () => void addInstant(instant));
-    add.classList.add('low');
+    add.classList.add('low', 'left');
     item.append(add);
   }
   return item;
@@ -226,16 +234,47 @@ function renderTrending(): void {
   searchInput.hidden = false;
 
   const list = getInstants(instantSearch);
-  const sounds = list?.sounds ?? [];
+  const sounds = withFavourites(list?.sounds ?? []);
   instantList.replaceChildren(...sounds.map(makeInstantCard));
-  moreButton.hidden = !list || (!list.error && (!list.hasMore || sounds.length === 0));
+  moreButton.hidden = !list || (!list.error && (!list.hasMore || list.sounds.length === 0));
   moreButton.disabled = list?.loading === true;
-  moreButton.textContent = list?.loading ? 'Loading…' : list?.error ? (sounds.length > 0 ? "Couldn't load more. Try again" : 'Try again') : 'Show more';
+  moreButton.textContent = list?.loading ? 'Loading…' : list?.error ? (list.sounds.length > 0 ? "Couldn't load more. Try again" : 'Try again') : 'Show more';
 
   if (!connected) showNotice('Reconnecting…');
-  else if (sounds.length > 0) showNotice('');
+  else if (sounds.length > 0 && (!list?.error || list.sounds.length > 0)) showNotice('');
   else if (list?.error) showNotice(list.error, true);
   else showNotice(!list || list.loading ? 'Loading…' : `Nothing on MyInstants matches “${instantSearch}”.`);
+}
+
+/** Favourites first: all of them, or the ones a search is about. */
+function withFavourites(sounds: Instant[]): Instant[] {
+  const found = new Set(sounds.map(({ file }) => file));
+  const first = instantFavourites.filter(
+    ({ file, name }) => found.has(file) || simplify(name).includes(simplify(instantSearch))
+  );
+  const files = new Set(first.map(({ file }) => file));
+  return [...first, ...sounds.filter(({ file }) => !files.has(file))];
+}
+
+/** Loads more as the end of the list comes near. After an error it takes a press. */
+const endWatcher = new IntersectionObserver(
+  ([{ isIntersecting }]) => {
+    const list = getInstants(instantSearch);
+    if (isIntersecting && connected && list && !list.error) void loadMore();
+  },
+  // Without a root, the margin doesn't count inside Discord's frame.
+  { root: document, rootMargin: '0px 0px 400px' }
+);
+
+async function loadMore(): Promise<void> {
+  await loadInstants(instantSearch, render);
+  watchEnd();
+}
+
+/** Looks again, since the end may still be near without having moved in or out of view. */
+function watchEnd(): void {
+  endWatcher.disconnect();
+  endWatcher.observe(moreButton);
 }
 
 function openTab(next: Tab): void {
@@ -255,8 +294,10 @@ function openTab(next: Tab): void {
 function searchInstants(): void {
   instantSearch = searchInput.value.trim().toLowerCase();
   // An answer for an earlier search only fills in that search's list.
-  if (getInstants(instantSearch)) render();
-  else void loadInstants(instantSearch, render);
+  if (getInstants(instantSearch)) {
+    render();
+    watchEnd();
+  } else void loadMore();
 }
 
 function onSearch(): void {
@@ -360,13 +401,13 @@ async function listenAlone(key: string, fetchAudio: () => Promise<ArrayBuffer>):
   });
 }
 
-async function toggleFavourite(clip: Clip): Promise<void> {
+async function changeFavourite(change: (userId: string) => Promise<void>): Promise<void> {
   await attempt(async () => {
     requireConnection();
     if (!userId) await requireMember();
     // The bot links the sign-in before it answers, so it's known by now.
     if (!userId) throw new Error("The bot couldn't tell who you are. Please try again.");
-    await firebase.setFavourite(userId, guildId, clip.id, !favourites.has(clip.id));
+    await change(userId);
   });
 }
 
@@ -376,13 +417,21 @@ function watchFavourites(): void {
     if (next === userId) return;
     userId = next;
     favourites = new Set();
+    instantFavourites = [];
     stop();
-    stop = !next
-      ? () => {}
-      : firebase.watchFavourites(next, guildId, (ids) => {
-          favourites = ids;
-          render();
-        });
+    stop = () => {};
+    if (!next) return;
+    const stops = [
+      firebase.watchFavourites(next, guildId, (ids) => {
+        favourites = ids;
+        render();
+      }),
+      firebase.watchInstantFavourites(next, (instants) => {
+        instantFavourites = instants;
+        render();
+      }),
+    ];
+    stop = () => stops.forEach((stopOne) => stopOne());
   });
 }
 
@@ -474,7 +523,7 @@ function listen(): void {
   searchInput.addEventListener('input', onSearch);
   tabs.board.addEventListener('click', () => openTab('board'));
   tabs.trending.addEventListener('click', () => openTab('trending'));
-  moreButton.addEventListener('click', () => void loadInstants(instantSearch, render));
+  moreButton.addEventListener('click', () => void loadMore());
   manageButton.addEventListener('click', () => void toggleManaging());
   element('add').addEventListener('click', () => openEditor(null));
 

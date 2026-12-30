@@ -660,13 +660,14 @@ there.
 
 ### `/soundboard-buttons`
 
-Posts the soundboard in the channel as a message with a button for each sound.
-Anyone who can see it can press one to play it in the voice channel they're in,
-just like in the Activity, and it shows up in the history. The order is the
-Activity's. Up to 25 sounds fit; with more there are 20 a page, and turning the
-page turns it for everyone. The message catches up with added, renamed and
-deleted sounds the next time someone presses a button on it, and keeps working
-after a restart. Adding and changing sounds is only possible in the Activity.
+Shows the soundboard as a message with a button for each sound. Only the person
+who ran the command sees it. Pressing a button plays the sound in the voice
+channel they're in, just like in the Activity, and it shows up in the history.
+Their favourites come first, in blue, then the rest in the Activity's order,
+20 a page. **Close** removes the message. It catches up with added, renamed and
+deleted sounds, and changed favourites, the next time they press a button on it.
+Adding and changing sounds, and choosing favourites, is only possible in the
+Activity.
 
 ### `/soundboard-role`
 
@@ -883,7 +884,7 @@ src/
     autojoin.ts
     voiceclip.ts
     soundboard.ts           opens the soundboard Activity
-    soundboardButtons.ts    posts the soundboard as a message with buttons
+    soundboardButtons.ts    shows the soundboard as a message with buttons
     soundboardRole.ts       creates the soundboard's manager role
   voice/
     connect.ts             shared "join channel + start recording" helper
@@ -989,8 +990,9 @@ doesn't need it.
 
 The **Trending** tab lists what's popular in Sri Lanka on
 [MyInstants](https://www.myinstants.com/en/index/lk/), and its search box searches
-all of MyInstants. Anyone can play those sounds into the call, and managers can
-add them to the soundboard.
+all of MyInstants. Anyone can play those sounds into the call and star favourites,
+which come first and are the same in every server. Managers can add them to the
+soundboard.
 
 ### How it fits together
 
@@ -1006,6 +1008,7 @@ other. A Firebase Realtime Database is the only link:
 | `changes/<server>/<id>` | Who changed what: `clipId`, `action`, `name`, `was`, `audio`, `emoji`, `by`, `at`. Kept for 60 days. | Activity, for managers, together with `clips`. The bot deletes old ones. |
 | `lastChange/<server>/<uid>` | The ID of a manager's newest entry in `changes`, so the rules can find it | Activity, together with `changes` |
 | `favourites/<user>/<server>/<clip>` | `true`, under the Discord user ID, so they're the same on every device | Activity |
+| `instantFavourites/<user>/<file>` | `name`, `color`, `at`: someone's favourites on MyInstants, by file name with commas for dots | Activity |
 | `checks/<server>/<uid>` | `at`, and a Discord sign-in `code` if needed: "who am I, and may I change sounds?" | Activity. The bot removes it. |
 | `access/<server>/<uid>` | The answer: `canEdit`, `reason`, `role`, `name`, `at` | Bot |
 | `links/<uid>` | The Discord user ID behind a Firebase sign-in | Bot. Only that sign-in can read it. |

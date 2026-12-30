@@ -161,6 +161,7 @@ main:has(#search[hidden]) #notice::before {
   color: var(--muted);
 }
 .sounds .corner.low { top: auto; bottom: 0.125rem; }
+.sounds .corner.left { right: auto; left: 0.125rem; }
 .sounds .corner.star.on svg { fill: currentColor; }
 .sounds .corner:hover, .sounds .corner.on { color: var(--accent); }
 .managing .sounds .corner { cursor: grab; touch-action: none; }

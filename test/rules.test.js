@@ -168,6 +168,26 @@ test('favourites belong to one Discord user, on any device', async () => {
   await assertFails(set(ref(db, `${mine}/ok`), true));
 });
 
+test('MyInstants favourites belong to one Discord user, and must be well formed', async () => {
+  await env.withSecurityRulesDisabled((bot) => set(ref(bot.database(), 'links/someone'), '111111'));
+  const at = (user, file = 'vine-boom_x,1,mp3') => `instantFavourites/${user}/${file}`;
+  const favourite = (over = {}) => ({ name: 'Boom', color: '#FF0000', at: serverTimestamp(), ...over });
+  await assertSucceeds(set(ref(db, at('111111')), favourite()));
+  await assertSucceeds(get(ref(db, 'instantFavourites/111111')));
+  await assertFails(set(ref(db, at('222222')), favourite()));
+  await assertFails(get(ref(db, 'instantFavourites/222222')));
+  await assertFails(get(ref(player, 'instantFavourites/111111')));
+  await assertFails(set(ref(player, at('111111')), null));
+  await assertFails(set(ref(anon, at('111111')), favourite()));
+  for (const file of ['x,exe', 'a b,mp3', ',mp3', `${'a'.repeat(201)},mp3`]) {
+    await assertFails(set(ref(db, at('111111', file)), favourite()));
+  }
+  for (const over of [{ name: null }, { name: ' ' }, { name: 'x'.repeat(101) }, { color: 'red' }, { color: 'url(x)' }, { at: 5 }, { extra: 1 }]) {
+    await assertFails(set(ref(db, at('111111')), favourite(over)));
+  }
+  await assertSucceeds(set(ref(db, at('111111')), null));
+});
+
 test('signed-out people can do nothing', async () => {
   await assertFails(get(ref(anon, `clips/${GUILD}`)));
   await assertFails(get(ref(anon, `audio/${GUILD}/ok`)));

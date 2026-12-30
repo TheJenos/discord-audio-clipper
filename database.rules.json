@@ -98,6 +98,21 @@
         }
       }
     },
+    // Sounds on MyInstants, by file name with commas for dots, which keys can't have.
+    // They're the same in every server.
+    "instantFavourites": {
+      "$user": {
+        ".read": "auth != null && root.child('links').child(auth.uid).val() === $user",
+        "$file": {
+          ".write": "auth != null && root.child('links').child(auth.uid).val() === $user",
+          ".validate": "$file.matches(/^[A-Za-z0-9,_-]{1,200},mp3$/) && newData.hasChildren(['name', 'color', 'at'])",
+          "name": { ".validate": "newData.isString() && newData.val().length <= 100 && newData.val().matches(/[^ ]/)" },
+          "color": { ".validate": "newData.isString() && newData.val().matches(/^#[0-9A-Fa-f]{6}$/)" },
+          "at": { ".validate": "newData.val() === now" },
+          "$other": { ".validate": false }
+        }
+      }
+    },
     // "May I change sounds here?", with a Discord sign-in code the first time.
     "checks": {
       "$guild": {

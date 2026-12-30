@@ -397,34 +397,40 @@ test('MyInstants sounds that are missing, moved, too large, not audio or misname
 const { default: buttonsCommand } = require('../dist/commands/soundboardButtons');
 const { handleButtonBoardPress, isButtonBoardPress } = require('../dist/soundboard/buttonBoard');
 
-const labels = (message) => message.components.map((row) => row.toJSON().components.map((button) => button.label));
+const allLabels = (message) => message.components.map((row) => row.toJSON().components.map((button) => button.label));
+/** Without the last row, for turning pages and closing. */
+const labels = (message) => allLabels(message).slice(0, -1);
 const findButton = (message, text) =>
   message.components.flatMap((row) => row.toJSON().components).find((button) => button.label.includes(text));
 async function postBoard() {
   let message;
-  await buttonsCommand.execute({ guildId: guild.id, reply: async (reply) => { message = reply; } });
+  await buttonsCommand.execute({ guildId: guild.id, user: { id: '111111' }, reply: async (reply) => { message = reply; } });
+  assert.equal(message.ephemeral, true, 'only they see it');
   return message;
 }
 /** Presses a button on the message, which changes as it would on Discord. */
-async function pressButton(message, text, channel) {
+async function pressButton(message, text, channel, isPrivate = true) {
   const { custom_id: customId, disabled } = findButton(message, text);
   assert.ok(isButtonBoardPress(customId) && !disabled);
   const told = [];
   let edits = 0;
+  let closed = false;
   await handleButtonBoardPress({
-    customId, guildId: guild.id, message, inCachedGuild: () => true,
+    customId, guildId: guild.id, inCachedGuild: () => true, user: { id: '111111' },
+    message: { components: message.components, flags: { has: () => isPrivate } },
+    deleteReply: async () => { closed = true; },
     member: { displayName: 'Nick', user: { username: 'nick' }, voice: { channel } },
     deferUpdate: async () => {},
     followUp: async (reply) => { assert.ok(reply.ephemeral); told.push(reply.content); },
     editReply: async (next) => { edits++; Object.assign(message, next); },
   });
-  return { told, edits };
+  return { told, edits, closed };
 }
 
 test('a button plays its sound where the person is, and is recorded', async () => {
   const message = await postBoard();
   assert.deepEqual(labels(message), [['🔊 high', '🔊 low']]);
-  assert.deepEqual(await pressButton(message, 'low', guild.A), { told: [], edits: 0 });
+  assert.deepEqual(await pressButton(message, 'low', guild.A), { told: [], edits: 0, closed: false });
   await until(() => guild.A.heard.length > 20, 'audio');
   assert.ok(strength(guild.A, 450, 3, 15) > 4000);
   const history = async () => Object.values((await db.ref(`history/${guild.id}`).get()).val() ?? {});
@@ -448,33 +454,50 @@ test('the buttons say what went wrong, and catch up with changed sounds', () => 
   await db.ref(`clips/${guild.id}`).remove();
   await pressButton(message, 'renamed', guild.A);
   assert.deepEqual(message.components, []);
-  assert.equal((await postBoard()).ephemeral, true, 'nothing to post');
+  assert.match((await postBoard()).content, /no sounds yet/);
   assert.equal(guild.A.heard.length, 0);
 }));
+
+test('favourites come first, only for whoever chose them, and the message can be closed', async () => {
+  await addClip('mid', wav(700, 0.2));
+  await db.ref(`favourites/222222/${guild.id}/high`).set(true);
+  const message = await postBoard();
+  assert.deepEqual(labels(message), [['🔊 high', '🔊 low', '🔊 mid']]);
+
+  await db.ref(`favourites/111111/${guild.id}`).set({ mid: true, gone: true });
+  assert.deepEqual(labels(await postBoard()), [['🔊 mid', '🔊 high', '🔊 low']]);
+  assert.equal((await pressButton(message, 'low', null, false)).edits, 0, 'a message for everyone stays as it is');
+  assert.equal((await pressButton(message, 'low', null)).edits, 1, 'catches up');
+  assert.deepEqual(labels(message), [['🔊 mid', '🔊 high', '🔊 low']]);
+  assert.notEqual(findButton(message, 'mid').style, findButton(message, 'high').style);
+
+  assert.deepEqual(await pressButton(message, 'Close', null), { told: [], edits: 0, closed: true });
+  await db.ref('favourites').remove();
+});
 
 test('the buttons are in order, on pages when they do not all fit', async () => {
   const setClips = (count) => db.ref(`clips/${guild.id}`).set(Object.fromEntries(
     Array.from({ length: count }, (_, i) => [`c${i}`, { name: `Sound ${i}`, seconds: 1, size: 1, addedAt: 1, order: count - i }])
   ));
   await quiet(async () => {
-    await setClips(25);
-    assert.deepEqual(labels(await postBoard()).map((row) => row.length), [5, 5, 5, 5, 5]);
+    await setClips(20);
+    assert.deepEqual(allLabels(await postBoard()).map((row) => row.length), [5, 5, 5, 5, 1]);
 
     await setClips(45);
     const message = await postBoard();
     assert.equal(labels(message)[0][0], '🔊 Sound 44');
-    assert.deepEqual(labels(message)[4], ['◀ Previous', 'Page 1 of 3', 'Next ▶']);
+    assert.deepEqual(allLabels(message)[4], ['◀ Previous', 'Page 1 of 3', 'Next ▶', 'Close']);
     assert.equal(findButton(message, 'Previous').disabled, true);
     await pressButton(message, 'Next', null);
     await pressButton(message, 'Next', null);
-    assert.deepEqual(labels(message).map((row) => row.length), [5, 3]);
+    assert.deepEqual(allLabels(message).map((row) => row.length), [5, 4]);
     assert.equal(findButton(message, 'Next').disabled, true);
     const ids = message.components.flatMap((row) => row.toJSON().components.map((button) => button.custom_id));
     assert.equal(new Set(ids).size, ids.length, 'Discord refuses repeated IDs');
 
     await setClips(30);
     await pressButton(message, 'Previous', null);
-    assert.deepEqual(labels(message).at(-1), ['◀ Previous', 'Page 2 of 2', 'Next ▶']);
+    assert.deepEqual(allLabels(message).at(-1), ['◀ Previous', 'Page 2 of 2', 'Next ▶', 'Close']);
 
     const id = 'x'.repeat(64);
     await db.ref(`clips/${guild.id}`).set({ [id]: { name: '😀'.repeat(30), emoji: '👨‍👩‍👧‍👦'.repeat(2), addedAt: 1 } });
