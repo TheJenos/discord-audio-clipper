@@ -333,6 +333,65 @@ test('files unused for a day are deleted, and playing keeps them', async () => {
   await until(() => fs.existsSync(cached('high')), 'downloaded again');
 });
 
+/** Stands in for myinstants.com. */
+async function withMyInstants(run) {
+  const original = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, init) => {
+    const file = /^https:\/\/www\.myinstants\.com\/media\/sounds\/(.+)$/.exec(String(url))?.[1];
+    if (!file) return original(url, init);
+    requests.push(file);
+    assert.equal(init.redirect, 'error');
+    if (file === 'boom.mp3') return new Response(wav(600, 0.6));
+    if (file === 'Boom.mp3') return new Response(wav(900, 0.6));
+    if (file === 'big.mp3') return new Response(Buffer.alloc(2 * 1024 * 1024 + 1));
+    if (file === 'page.mp3') return new Response('<html>not audio</html>');
+    if (file === 'moved.mp3') throw new TypeError('fetch failed');
+    return new Response('', { status: 404 });
+  };
+  try { await run(requests); } finally { globalThis.fetch = original; }
+}
+const pressInstant = (instant, channel, name = 'A sound') =>
+  db.ref(`plays/${guild.id}`).push({ instant, name, channelId: channel.id, at: Date.now() });
+
+test('MyInstants sounds play, are recorded, and are only downloaded once', () => withMyInstants(async (requests) => {
+  await visits.joinToStay(guild.A);
+  await pressInstant('boom.mp3', guild.A, 'Vine boom');
+  await until(() => guild.A.heard.length > 20, 'audio');
+  assert.ok(strength(guild.A, 600, 3, 15) > 4000);
+  const history = async () => Object.values((await db.ref(`history/${guild.id}`).get()).val() ?? {});
+  await until(async () => (await history()).length === 1, 'history');
+  const { at, ...entry } = (await history())[0];
+  assert.deepEqual(entry, { instant: 'boom.mp3', name: 'Vine boom', channel: 'A' });
+
+  await sleep(500);
+  const from = guild.A.heard.length;
+  await pressInstant('boom.mp3', guild.A);
+  await until(() => guild.A.heard.length > from + 10, 'again');
+  assert.deepEqual(requests, ['boom.mp3']);
+  await sleep(600);
+  const other = guild.A.heard.length;
+  await pressInstant('Boom.mp3', guild.A);
+  await until(() => guild.A.heard.length > other + 20, 'the one with other capitals');
+  assert.ok(strength(guild.A, 900, other + 3, 15) > 4000, 'not mistaken for the first');
+}));
+
+test('MyInstants sounds that are missing, moved, too large, not audio or misnamed are refused', () =>
+  quiet(() => withMyInstants(async (requests) => {
+    await visits.joinToStay(guild.A);
+    const files = ['none.mp3', 'moved.mp3', 'big.mp3', 'page.mp3'];
+    for (const file of files) {
+      const request = await pressInstant(file, guild.A);
+      await until(async () => /loaded/.test((await request.get()).val()?.error ?? ''), file);
+    }
+    for (const file of ['../x.mp3', 'https://example.com/a.mp3', 'a.exe']) {
+      const request = await pressInstant(file, guild.A);
+      await until(async () => (await request.get()).val()?.error, file);
+    }
+    assert.deepEqual(requests, files, 'nothing else was asked for');
+    assert.equal(guild.A.heard.length, 0);
+  })));
+
 // --- Who may change sounds ---
 
 const { ensureManagerRole, giveManagerRole, MANAGER_ROLE_NAME } = require('../dist/soundboard/managerRole');

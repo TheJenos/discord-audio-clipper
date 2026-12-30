@@ -49,11 +49,11 @@ let paused = false;
 
 export const isEditorOpen = () => dialog.open;
 
-export function openEditor(clip: Clip | null, chosen?: File): void {
+export function openEditor(clip: Clip | null, chosen?: File, name = ''): void {
   editing = clip;
   emoji = clip?.emoji ?? null;
   title.textContent = clip ? 'Edit sound' : 'Add sound';
-  nameInput.value = clip?.name ?? '';
+  nameInput.value = clip?.name ?? name.slice(0, MAX_NAME_LENGTH).trim();
   removeButton.hidden = !clip;
   setConfirmingDelete(false);
   togglePicker(false);

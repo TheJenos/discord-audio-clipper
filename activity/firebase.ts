@@ -61,7 +61,6 @@ export interface Change {
 }
 
 export interface Play {
-  clipId: string;
   name: string;
   /** Missing if the bot doesn't know who it was. */
   by?: string;
@@ -69,6 +68,9 @@ export interface Play {
   channel?: string;
   at: number;
 }
+
+/** One of the server's clips, or a sound on MyInstants. */
+export type Playable = { clipId: string } | { instant: string; name: string };
 
 export interface NewAudio {
   base64: string;
@@ -250,17 +252,17 @@ export async function requestAccess(guildId: string, code?: string): Promise<voi
 const ERRORS_WATCHED_MS = 90_000;
 
 /**
- * Asks the bot to play a clip. The bot removes the request when it picks it up,
+ * Asks the bot to play a sound. The bot removes the request when it picks it up,
  * and puts an error in its place if it then can't play it.
  */
 export async function requestPlay(
   guildId: string,
   channelId: string,
-  clipId: string,
+  what: Playable,
   on: { pickedUp: () => void; failed: (message: string) => void }
 ): Promise<void> {
   const request = push(ref(database, `plays/${guildId}`));
-  await update(request, { clipId, channelId, at: serverTimestamp(), uid: auth.currentUser?.uid });
+  await update(request, { ...what, channelId, at: serverTimestamp(), uid: auth.currentUser?.uid });
 
   const timer = setTimeout(() => stop(), ERRORS_WATCHED_MS);
   const stop = onValue(

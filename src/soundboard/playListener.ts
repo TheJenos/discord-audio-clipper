@@ -2,10 +2,11 @@ import type { Client, Guild } from 'discord.js';
 import type { DataSnapshot, Database } from 'firebase-admin/database';
 import { PlaybackError, playInChannel } from '../voice/channelVisits';
 import { warmUpEncoder } from '../voice/mixPlayer';
-import { loadClip, startSweeping, unwatchClips, watchClips } from './clipCache';
+import { loadClip, loadInstant, startSweeping, unwatchClips, watchClips } from './clipCache';
 import { startAccessListener } from './accessListener';
 import { getSoundboardDatabase } from './firebase';
 import { forEachGuild } from './forEachGuild';
+import { isInstantFile } from './instants';
 import { recordPlay, startTrimmingHistory } from './playHistory';
 
 // Listens for the Activity's play requests at plays/<guildId> and plays them.
@@ -18,6 +19,9 @@ const ERROR_VISIBLE_MS = 10_000;
 
 interface PlayRequest {
   clipId?: unknown;
+  /** Instead of a clip: a sound's file name on MyInstants, and what it's called there. */
+  instant?: unknown;
+  name?: unknown;
   channelId?: unknown;
   at?: unknown;
   /** The Firebase sign-in of whoever pressed it. The rules make sure it's theirs. */
@@ -67,7 +71,7 @@ export function startPlayListener(client: Client<true>): void {
 }
 
 async function handleRequest(database: Database, guild: Guild, request: DataSnapshot, now: number): Promise<void> {
-  const { clipId, channelId, at, uid, error } = (request.val() ?? {}) as PlayRequest;
+  const { clipId, instant, name, channelId, at, uid, error } = (request.val() ?? {}) as PlayRequest;
   const remove = () =>
     request.ref.remove().catch((err) => console.error(`Could not clear soundboard request ${request.key}:`, err));
 
@@ -82,14 +86,16 @@ async function handleRequest(database: Database, guild: Guild, request: DataSnap
   if (typeof at !== 'number' || now - at > MAX_REQUEST_AGE_MS) return;
 
   try {
-    if (typeof clipId !== 'string') throw new PlaybackError('That clip no longer exists.');
+    const isInstant = isInstantFile(instant) && typeof name === 'string';
+    if (!isInstant && typeof clipId !== 'string') throw new PlaybackError('That clip no longer exists.');
     const channel = resolveChannel(guild, channelId);
-    const sound = loadClip(guild.id, clipId).catch((err) => {
-      console.error(`Could not load soundboard clip ${clipId} in guild ${guild.id}:`, err);
+    const loading = isInstant ? loadInstant(instant) : loadClip(guild.id, clipId as string);
+    const sound = loading.catch((err) => {
+      console.error(`Could not load soundboard clip ${isInstant ? instant : clipId} in guild ${guild.id}:`, err);
       throw new PlaybackError("That clip couldn't be loaded.");
     });
     await playInChannel(channel, sound);
-    recordPlay(database, channel, clipId, uid).catch((err) => {
+    recordPlay(database, channel, isInstant ? { instant, name } : { clipId: clipId as string }, uid).catch((err) => {
       console.error(`Could not record a soundboard play in guild ${guild.id}:`, err);
     });
   } catch (err) {

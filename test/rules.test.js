@@ -26,6 +26,7 @@ const upload = (database, id, meta = clip(), audio = 'AAAA', guild = GUILD) =>
 const remove = (database, id, options) =>
   logged(database, id, { [`clips/${GUILD}/${id}`]: null, [`audio/${GUILD}/${id}`]: null }, { action: 'deleted', name: 'Airhorn' }, options);
 const play = (over = {}) => ({ clipId: 'ok', channelId: CHANNEL, at: serverTimestamp(), ...over });
+const instant = (over = {}) => ({ instant: 'vine-boom_x.1.mp3', name: 'Boom', channelId: CHANNEL, at: serverTimestamp(), ...over });
 
 before(async () => {
   env = await initializeTestEnvironment({
@@ -208,6 +209,15 @@ test('plays must be well formed, current, and cannot be changed', async () => {
   await assertFails(push(place, play({ error: 'fake' })));
   await assertFails(push(place, play({ uid: 'player' }))); // as someone else
   await assertSucceeds(push(place, play({ uid: 'someone' })));
+  await assertSucceeds(push(place, instant()));
+  await assertFails(push(place, play({ clipId: null })));
+  await assertFails(push(place, instant({ clipId: 'ok' })));
+  await assertFails(push(place, instant({ name: null })));
+  await assertFails(push(place, play({ name: 'Boom' })));
+  for (const file of ['../x.mp3', 'a/b.mp3', 'https://example.com/a.mp3', 'a.mp3?x=.mp3', 'a.exe', '.mp3', 'a b.mp3', 5, `${'a'.repeat(201)}.mp3`]) {
+    await assertFails(push(place, instant({ instant: file })));
+  }
+  for (const name of ['', '  ', 'x'.repeat(101), 5]) await assertFails(push(place, instant({ name })));
   const mine = await push(place, play());
   await assertFails(set(mine, play()));
   await assertFails(set(mine, null));

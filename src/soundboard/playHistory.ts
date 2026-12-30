@@ -41,23 +41,27 @@ function isPublic(guild: Guild, channel: VoiceBasedChannel): boolean {
   return channel.permissionsFor(guild.roles.everyone).has(PermissionFlagsBits.ViewChannel);
 }
 
+async function getClipName(database: Database, guildId: string, clipId: string): Promise<string | null> {
+  return (await database.ref(`clips/${guildId}/${clipId}/name`).get()).val();
+}
+
 export async function recordPlay(
   database: Database,
   channel: VoiceBasedChannel,
-  clipId: string,
+  played: { clipId: string } | { instant: string; name: string },
   uid: unknown
 ): Promise<void> {
   const { guild } = channel;
   const [name, userId] = await Promise.all([
-    database.ref(`clips/${guild.id}/${clipId}/name`).get(),
+    'name' in played ? played.name : getClipName(database, guild.id, played.clipId),
     typeof uid === 'string' ? getLinkedUser(database, uid) : null,
   ]);
   // Deleted while it was loading.
-  if (!name.exists()) return;
+  if (!name) return;
   const member = userId ? await findMember(guild, userId, false) : null;
   await database.ref(`history/${guild.id}`).push({
-    clipId,
-    name: name.val(),
+    ...played,
+    name,
     by: member && describeMember(member),
     channel: isPublic(guild, channel) ? channel.name : null,
     at: ServerValue.TIMESTAMP,

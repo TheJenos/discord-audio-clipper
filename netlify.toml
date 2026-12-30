@@ -6,3 +6,20 @@
 
 [build.environment]
   NODE_VERSION = "22"
+
+# The Trending tab's sounds. Discord only lets the page reach its own address,
+# so these pass requests on to MyInstants.
+[[redirects]]
+  from = "/instants/trending"
+  to = "https://www.myinstants.com/en/index/lk/"
+  status = 200
+
+[[redirects]]
+  from = "/instants/search"
+  to = "https://www.myinstants.com/en/search/"
+  status = 200
+
+[[redirects]]
+  from = "/instants/sounds/*"
+  to = "https://www.myinstants.com/media/sounds/:splat"
+  status = 200

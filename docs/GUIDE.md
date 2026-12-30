@@ -896,6 +896,7 @@ src/
     clipCache.ts             downloads clips to the temp folder
     decodeAudio.ts           ffmpeg decode of uploaded files
     leadingSilence.ts        skips the silence clips start with
+    instants.ts              downloads sounds from MyInstants
   store/
     settingsStore.ts         JSON-backed per-guild settings
 assets/
@@ -973,6 +974,11 @@ and replace their audio, and see who added, changed or deleted what, under
 **History → Changes** and in each sound's edit window. It's off until it's set up; the rest of the bot
 doesn't need it.
 
+The **Trending** tab lists what's popular in Sri Lanka on
+[MyInstants](https://www.myinstants.com/en/index/lk/), and its search box searches
+all of MyInstants. Anyone can play those sounds into the call, and managers can
+add them to the soundboard.
+
 ### How it fits together
 
 The Activity (`activity/`, a static page) and the bot never talk to each
@@ -982,8 +988,8 @@ other. A Firebase Realtime Database is the only link:
 |---|---|---|
 | `clips/<server>/<clip>` | `name`, `seconds`, `size`, `addedAt` (when the audio last changed), and optionally `emoji` and `order` | Activity, for managers |
 | `audio/<server>/<clip>` | The file, as base64. Kept apart so listing clips stays small. | Activity, for managers, together with `clips` |
-| `plays/<server>/<play>` | `clipId`, `channelId`, `at`, `uid` | Activity. The bot removes it when it picks it up, or briefly puts an `error` there. |
-| `history/<server>/<id>` | Who played what: `clipId`, `name`, `by`, `channel`, `at`. Kept for 7 days. | Bot |
+| `plays/<server>/<play>` | `channelId`, `at`, `uid`, and either `clipId` or, for a MyInstants sound, `instant` (its file name) and `name` | Activity. The bot removes it when it picks it up, or briefly puts an `error` there. |
+| `history/<server>/<id>` | Who played what: `clipId` or `instant`, `name`, `by`, `channel`, `at`. Kept for 7 days. | Bot |
 | `changes/<server>/<id>` | Who changed what: `clipId`, `action`, `name`, `was`, `audio`, `emoji`, `by`, `at`. Kept for 60 days. | Activity, for managers, together with `clips`. The bot deletes old ones. |
 | `lastChange/<server>/<uid>` | The ID of a manager's newest entry in `changes`, so the rules can find it | Activity, together with `changes` |
 | `favourites/<user>/<server>/<clip>` | `true`, under the Discord user ID, so they're the same on every device | Activity |
@@ -1026,6 +1032,14 @@ in the OS temp folder, so sounds start without a wait. Files not downloaded or
 played for a day are deleted, and fetched again when the bot joins a channel
 there or someone plays them. Silence at the start of a clip is skipped when it
 plays (`leadingSilence.ts`); the uploaded file isn't changed.
+
+**MyInstants** has no API, so the Activity reads its ordinary pages
+(`activity/instants.ts`), passed on by the redirects in `netlify.toml` because
+Discord only lets the page reach its own address. When someone plays one of
+those sounds, the bot downloads it from MyInstants itself (`instants.ts`) and
+keeps it like the others. It only takes a file name from the request, never an
+address. To show another country, change `/lk/` in `netlify.toml` and the tab's
+name in `activity/index.html`.
 
 ### Setup
 
@@ -1090,6 +1104,9 @@ the bot together: the old page can't add or delete sounds under the new rules.
 
 ### Limits
 
+- **The Trending tab depends on MyInstants.** It stops working if they change
+  their pages or block Netlify's or the bot's servers. The rest of the
+  soundboard doesn't notice. What's on there isn't checked by anyone here.
 - **Only changes are protected by the role.** Someone who takes the public
   Firebase config out of the page and knows a server's ID could list, download
   or play that server's clips, but not change them. The bot only plays into

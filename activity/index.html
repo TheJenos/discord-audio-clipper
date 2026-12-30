@@ -18,13 +18,23 @@
         <input id="search" type="search" placeholder="Search sounds" aria-label="Search sounds" autocomplete="off" hidden />
       </header>
 
+      <div id="tabs" class="row" role="group" aria-label="Show" hidden>
+        <button id="tab-board" type="button" class="secondary">Soundboard</button>
+        <button id="tab-trending" type="button" class="secondary">Trending 🇱🇰</button>
+      </div>
+
       <div id="tools" hidden>
         <button id="add" type="button">Add sound</button>
         <p id="hint"></p>
       </div>
 
       <p id="notice" role="status">Connecting…</p>
-      <ul id="clips"></ul>
+      <ul id="clips" class="sounds"></ul>
+      <div id="trending" hidden>
+        <ul id="instants" class="sounds"></ul>
+        <button id="more" type="button" class="secondary" hidden>Show more</button>
+        <p id="credit">Trending sounds and search come from MyInstants (myinstants.com).</p>
+      </div>
     </main>
 
     <p id="toast" role="status" aria-live="polite" hidden></p>

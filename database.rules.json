@@ -38,7 +38,10 @@
         "$play": {
           ".read": "auth != null",
           ".write": "auth != null && !data.exists() && newData.exists()",
-          ".validate": "newData.hasChildren(['clipId', 'channelId', 'at'])",
+          // Either one of the server's clips, or a sound from MyInstants by its file name.
+          ".validate": "newData.hasChildren(['channelId', 'at']) && newData.child('clipId').exists() !== newData.child('instant').exists() && newData.child('instant').exists() === newData.child('name').exists()",
+          "instant": { ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9._-]{1,200}\\.mp3$/)" },
+          "name": { ".validate": "newData.isString() && newData.val().length <= 100 && newData.val().matches(/[^ ]/)" },
           "clipId": { ".validate": "newData.isString() && root.child('clips').child($guild).child(newData.val()).exists()" },
           "channelId": { ".validate": "newData.isString() && newData.val().matches(/^[0-9]{5,25}$/)" },
           "at": { ".validate": "newData.val() === now" },

@@ -1,7 +1,8 @@
 import './proxy';
 import { Common, DiscordSDK, Events } from '@discord/embedded-app-sdk';
 import Sortable from 'sortablejs';
-import { requireAccess, requireMember, startAccess } from './access';
+import { canEdit, requireAccess, requireMember, startAccess } from './access';
+import { makeButton, makeCorner, makeSpan } from './cards';
 import { attempt, element, errorMessage, formatSeconds, showToast, simplify } from './dom';
 import {
   DEFAULT_EMOJI,
@@ -16,10 +17,17 @@ import {
 import * as firebase from './firebase';
 import type { Clip } from './firebase';
 import { closeHistory, setUpHistory } from './history';
+import { getInstantAudio, getInstants, loadInstants } from './instants';
+import type { Instant } from './instants';
 import * as sound from './sound';
 
 const CONNECT_TIMEOUT_MS = 15_000;
 const BOT_TIMEOUT_MS = 5000;
+const SEARCH_DELAY_MS = 400;
+/** How long a sound of unknown length is marked as played. */
+const PICKED_MS = 1500;
+
+type Tab = 'board' | 'trending';
 
 const searchInput = element<HTMLInputElement>('search');
 const manageButton = element<HTMLButtonElement>('manage');
@@ -28,11 +36,22 @@ const tools = element('tools');
 const hint = element('hint');
 const notice = element('notice');
 const clipList = element('clips');
+const tabBar = element('tabs');
+const tabs: Record<Tab, HTMLButtonElement> = { board: element('tab-board'), trending: element('tab-trending') };
+const trending = element('trending');
+const instantList = element('instants');
+const moreButton = element<HTMLButtonElement>('more');
 
 let guildId = '';
 let channelId = '';
 let clips: Clip[] | null = null;
 let connected = false;
+let tab: Tab = 'board';
+/** What's in the search box of the tab that isn't open. */
+let otherSearch = '';
+/** What the Trending tab is showing: a search on MyInstants, or what's trending if it's empty. */
+let instantSearch = '';
+let searchTimer: number | undefined;
 let managing = false;
 /** In Discord's small floating window, which only has room for playing. */
 let inPip = false;
@@ -41,9 +60,9 @@ let sortable: Sortable;
 /** Who this is on Discord. Favourites are kept under it, so they're the same on every device. */
 let userId: string | null = null;
 let favourites = new Set<string>();
-/** How many presses of each clip the bot hasn't picked up yet. */
+/** How many presses of each sound the bot hasn't picked up yet. */
 const sending = new Map<string, number>();
-/** When the bot last picked up each clip that should still be playing. */
+/** When the bot last picked up each sound that should still be playing. */
 const playing = new Map<string, number>();
 /** Audio already fetched, so listening again doesn't use up the free download quota. */
 const audioCache = new Map<string, string>();
@@ -70,39 +89,6 @@ async function getAudio(clip: Clip): Promise<ArrayBuffer> {
   return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0)).buffer;
 }
 
-const ICONS = {
-  listen: '<path d="M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v6H5a1 1 0 0 1-1-1zM20 14h-3v6h2a1 1 0 0 0 1-1z"/>',
-  stop: '<path d="M7 7h10v10H7z"/>',
-  star: '<path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/>',
-  drag: '<path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" stroke-width="3"/>',
-};
-
-function makeButton(className: string, label: string, key: string, onClick: () => void): HTMLButtonElement {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = className;
-  button.setAttribute('aria-label', label);
-  button.dataset.key = key;
-  button.addEventListener('click', onClick);
-  return button;
-}
-
-function makeCorner(icon: keyof typeof ICONS, label: string, key: string, onClick: () => void): HTMLButtonElement {
-  const button = makeButton('corner', label, key, onClick);
-  button.title = label;
-  button.innerHTML =
-    '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
-    `stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[icon]}</svg>`;
-  return button;
-}
-
-function makeSpan(className: string, text: string): HTMLSpanElement {
-  const span = document.createElement('span');
-  span.className = className;
-  span.textContent = text;
-  return span;
-}
-
 const isManaging = () => managing && !inPip;
 
 function makeCard(clip: Clip): HTMLLIElement {
@@ -113,7 +99,7 @@ function makeCard(clip: Clip): HTMLLIElement {
     'main',
     isManaging() ? `Edit ${clip.name}` : `Play ${clip.name} in voice`,
     `main:${clip.id}`,
-    () => (isManaging() ? openEditor(clip) : void playInVoice(clip))
+    () => (isManaging() ? openEditor(clip) : void playInVoice(clip.id, { clipId: clip.id }, clip.seconds))
   );
   const length = document.createElement('small');
   length.textContent = formatSeconds(clip.seconds);
@@ -147,15 +133,6 @@ function makeCard(clip: Clip): HTMLLIElement {
     return item;
   }
 
-  const listening = sound.isPlaying(clip.id);
-  const listen = makeCorner(
-    listening ? 'stop' : 'listen',
-    listening ? `Stop listening to ${clip.name}` : `Listen to ${clip.name} yourself`,
-    `listen:${clip.id}`,
-    () => void listenAlone(clip)
-  );
-  listen.classList.toggle('on', listening);
-
   const isFavourite = favourites.has(clip.id);
   const star = makeCorner(
     'star',
@@ -163,10 +140,59 @@ function makeCard(clip: Clip): HTMLLIElement {
     `star:${clip.id}`,
     () => void toggleFavourite(clip)
   );
-  star.classList.add('star');
+  star.classList.add('low', 'star');
   star.classList.toggle('on', isFavourite);
-  item.append(listen, star);
+  item.append(makeListen(clip.id, clip.name, () => getAudio(clip)), star);
   return item;
+}
+
+function makeListen(key: string, name: string, fetchAudio: () => Promise<ArrayBuffer>): HTMLButtonElement {
+  const listening = sound.isPlaying(key);
+  const button = makeCorner(
+    listening ? 'stop' : 'listen',
+    listening ? `Stop listening to ${name}` : `Listen to ${name} yourself`,
+    `listen:${key}`,
+    () => void listenAlone(key, fetchAudio)
+  );
+  button.classList.toggle('on', listening);
+  return button;
+}
+
+function makeInstantCard(instant: Instant): HTMLLIElement {
+  const { file, name, color } = instant;
+  const key = `instant:${file}`;
+  const item = document.createElement('li');
+  const main = makeButton('main', `Play ${name} in voice`, `main:${key}`, () =>
+    void playInVoice(key, { instant: file, name })
+  );
+  const button = makeSpan('instant-button', '');
+  button.style.setProperty('--color', color);
+  main.append(button, makeSpan('title', name));
+  main.title = name;
+  item.append(main);
+  item.classList.toggle('sending', sending.has(key));
+  item.classList.toggle('picked', playing.has(key));
+  if (inPip) return item;
+
+  item.append(makeListen(key, name, async () => (await getInstantAudio(file)).arrayBuffer()));
+  if (canEdit()) {
+    const add = makeCorner('add', `Add ${name} to the soundboard`, `add:${key}`, () => void addInstant(instant));
+    add.classList.add('low');
+    item.append(add);
+  }
+  return item;
+}
+
+/** Opens the window for adding a sound, with this one filled in. */
+async function addInstant({ file, name }: Instant): Promise<void> {
+  await attempt(async () => {
+    requireConnection();
+    const [blob] = await Promise.all([getInstantAudio(file), requireAccess()]);
+    // It may have taken a while.
+    if (inPip || isEditorOpen()) return;
+    sound.stop();
+    openEditor(null, new File([blob], file, { type: blob.type }), name);
+  });
 }
 
 // The search box isn't shown in the small window, so what's in it doesn't count there.
@@ -178,6 +204,71 @@ function render(): void {
   if (!clips || dragging) return;
   const focusedKey = (document.activeElement as HTMLElement | null)?.dataset.key;
 
+  const isBoard = tab === 'board';
+  tabBar.hidden = false;
+  tabs.board.setAttribute('aria-pressed', String(isBoard));
+  tabs.trending.setAttribute('aria-pressed', String(!isBoard));
+  historyButton.hidden = false;
+  manageButton.hidden = !isBoard;
+  clipList.hidden = !isBoard;
+  trending.hidden = isBoard;
+  if (isBoard) renderBoard(clips);
+  else renderTrending();
+
+  if (focusedKey) {
+    [...document.querySelectorAll<HTMLElement>('.sounds [data-key]')].find((node) => node.dataset.key === focusedKey)?.focus();
+  }
+}
+
+function renderTrending(): void {
+  document.body.classList.remove('managing');
+  tools.hidden = true;
+  searchInput.hidden = false;
+
+  const list = getInstants(instantSearch);
+  const sounds = list?.sounds ?? [];
+  instantList.replaceChildren(...sounds.map(makeInstantCard));
+  moreButton.hidden = !list || (!list.error && (!list.hasMore || sounds.length === 0));
+  moreButton.disabled = list?.loading === true;
+  moreButton.textContent = list?.loading ? 'Loading…' : list?.error ? (sounds.length > 0 ? "Couldn't load more. Try again" : 'Try again') : 'Show more';
+
+  if (!connected) showNotice('Reconnecting…');
+  else if (sounds.length > 0) showNotice('');
+  else if (list?.error) showNotice(list.error, true);
+  else showNotice(!list || list.loading ? 'Loading…' : `Nothing on MyInstants matches “${instantSearch}”.`);
+}
+
+function openTab(next: Tab): void {
+  if (tab === next) return;
+  // Rearranging and editing are only for the soundboard's own sounds.
+  managing = false;
+  clearTimeout(searchTimer);
+  tab = next;
+  [searchInput.value, otherSearch] = [otherSearch, searchInput.value];
+  searchInput.placeholder = tab === 'board' ? 'Search sounds' : 'Search MyInstants';
+  searchInput.setAttribute('aria-label', searchInput.placeholder);
+  render();
+  window.scrollTo(0, 0);
+  if (tab === 'trending') searchInstants();
+}
+
+function searchInstants(): void {
+  instantSearch = searchInput.value.trim().toLowerCase();
+  // An answer for an earlier search only fills in that search's list.
+  if (getInstants(instantSearch)) render();
+  else void loadInstants(instantSearch, render);
+}
+
+function onSearch(): void {
+  if (tab === 'board') {
+    render();
+    return;
+  }
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(searchInstants, SEARCH_DELAY_MS);
+}
+
+function renderBoard(clips: Clip[]): void {
   const typed = getSearch();
   const shown = clips.filter((clip) => simplify(clip.name).includes(simplify(typed)) || clip.emoji === typed);
   // Not while managing, which arranges the order everyone else sees.
@@ -190,8 +281,6 @@ function render(): void {
   hint.textContent = isSearching() ? 'Clear the search to rearrange.' : 'Select a sound to edit it. Drag to rearrange.';
   hint.hidden = clips.length === 0;
   searchInput.hidden = clips.length === 0 && !isSearching();
-  manageButton.hidden = false;
-  historyButton.hidden = false;
   manageButton.textContent = managing ? 'Done' : 'Manage';
 
   if (!connected) showNotice('Reconnecting…');
@@ -204,16 +293,13 @@ function render(): void {
           : 'No sounds yet. Press Manage to add some.'
     );
   } else showNotice(shown.length === 0 ? `No sounds match “${typed}”.` : '');
-
-  if (focusedKey) {
-    [...clipList.querySelectorAll<HTMLElement>('[data-key]')].find((node) => node.dataset.key === focusedKey)?.focus();
-  }
 }
 
-async function playInVoice(clip: Clip): Promise<void> {
+/** Asks the bot to play a sound. Without its length, how far along it is can't be shown. */
+async function playInVoice(key: string, what: firebase.Playable, seconds?: number): Promise<void> {
   await attempt(async () => {
     requireConnection();
-    sending.set(clip.id, (sending.get(clip.id) ?? 0) + 1);
+    sending.set(key, (sending.get(key) ?? 0) + 1);
     render();
 
     let answered = false;
@@ -221,9 +307,9 @@ async function playInVoice(clip: Clip): Promise<void> {
       if (answered) return false;
       answered = true;
       clearTimeout(timer);
-      const left = (sending.get(clip.id) ?? 1) - 1;
-      if (left > 0) sending.set(clip.id, left);
-      else sending.delete(clip.id);
+      const left = (sending.get(key) ?? 1) - 1;
+      if (left > 0) sending.set(key, left);
+      else sending.delete(key);
       render();
       return true;
     };
@@ -232,13 +318,13 @@ async function playInVoice(clip: Clip): Promise<void> {
     }, BOT_TIMEOUT_MS);
 
     try {
-      await firebase.requestPlay(guildId, channelId, clip.id, {
+      await firebase.requestPlay(guildId, channelId, what, {
         pickedUp: () => {
-          if (settle()) showProgress(clip);
+          if (settle()) showProgress(key, seconds);
         },
         failed: (message) => {
           settle();
-          playing.delete(clip.id);
+          playing.delete(key);
           render();
           showToast(message, true);
         },
@@ -250,25 +336,25 @@ async function playInVoice(clip: Clip): Promise<void> {
   });
 }
 
-function showProgress(clip: Clip): void {
+function showProgress(key: string, seconds?: number): void {
   const startedAt = Date.now();
-  playing.set(clip.id, startedAt);
+  playing.set(key, startedAt);
   render();
   setTimeout(() => {
     // Unless it was pressed again since.
-    if (playing.get(clip.id) !== startedAt) return;
-    playing.delete(clip.id);
+    if (playing.get(key) !== startedAt) return;
+    playing.delete(key);
     render();
-  }, clip.seconds * 1000);
+  }, seconds === undefined ? PICKED_MS : seconds * 1000);
 }
 
-async function listenAlone(clip: Clip): Promise<void> {
-  if (sound.isPlaying(clip.id)) {
+async function listenAlone(key: string, fetchAudio: () => Promise<ArrayBuffer>): Promise<void> {
+  if (sound.isPlaying(key)) {
     sound.stop();
     return;
   }
   await attempt(async () => {
-    const started = sound.play(clip.id, () => getAudio(clip), render);
+    const started = sound.play(key, fetchAudio, render);
     render();
     await started;
   });
@@ -336,6 +422,8 @@ async function toggleManaging(): Promise<void> {
   await attempt(async () => {
     requireConnection();
     await requireAccess();
+    // Unless the other tab was opened meanwhile.
+    if (tab !== 'board') return;
     sound.stop();
     managing = true;
   });
@@ -383,7 +471,10 @@ function listen(): void {
     true
   );
 
-  searchInput.addEventListener('input', render);
+  searchInput.addEventListener('input', onSearch);
+  tabs.board.addEventListener('click', () => openTab('board'));
+  tabs.trending.addEventListener('click', () => openTab('trending'));
+  moreButton.addEventListener('click', () => void loadInstants(instantSearch, render));
   manageButton.addEventListener('click', () => void toggleManaging());
   element('add').addEventListener('click', () => openEditor(null));
 
@@ -398,7 +489,7 @@ function listen(): void {
     if (!file) return;
     if (isEditorOpen()) setFile(file);
     else if (managing) openEditor(null, file);
-    else showToast('Press Manage first to add sounds.');
+    else showToast(tab === 'board' ? 'Press Manage first to add sounds.' : 'Press Manage on the Soundboard tab first to add sounds.');
   });
 }
 
@@ -466,6 +557,8 @@ async function start(): Promise<void> {
   );
   watchFavourites();
   startAccess({ guildId, sdk: place.sdk }, (allowed) => {
+    // Whether sounds from MyInstants can be added.
+    if (tab === 'trending') render();
     if (allowed || !managing) return;
     // The role was taken away, or the bot restarted and has to be asked again.
     requireAccess().catch((err) => {

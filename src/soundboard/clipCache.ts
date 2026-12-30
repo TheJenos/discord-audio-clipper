@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { DataSnapshot } from 'firebase-admin/database';
 import { decodeAudio } from './decodeAudio';
 import { getSoundboardDatabase } from './firebase';
+import { downloadInstant } from './instants';
 import { skipLeadingSilence } from './leadingSilence';
 
 // Clips live in Firebase. This keeps decoded copies in the OS temp directory
@@ -30,7 +32,7 @@ const downloads = new Map<string, Promise<void>>();
 let activeDownloads = 0;
 const waitingForSlot: Array<() => void> = [];
 
-async function download(guildId: string, clipId: string, target: string): Promise<void> {
+async function download(target: string, fetchAudio: () => Promise<Buffer>): Promise<void> {
   if (activeDownloads >= MAX_CONCURRENT_DOWNLOADS) {
     await new Promise<void>((resolve) => waitingForSlot.push(resolve));
   }
@@ -39,13 +41,9 @@ async function download(guildId: string, clipId: string, target: string): Promis
   const upload = `${target}.upload`;
   const partial = `${target}.part`;
   try {
-    const database = getSoundboardDatabase();
-    if (!database) throw new Error('Firebase is not configured.');
-    const encoded: unknown = (await database.ref(`audio/${guildId}/${clipId}`).get()).val();
-    if (typeof encoded !== 'string') throw new Error(`Clip ${clipId} has no audio in Firebase.`);
-
+    const audio = await fetchAudio();
     await fs.promises.mkdir(path.dirname(target), { recursive: true });
-    await fs.promises.writeFile(upload, Buffer.from(encoded, 'base64'));
+    await fs.promises.writeFile(upload, audio);
     await decodeAudio(upload, partial, MAX_CLIP_SECONDS);
     await fs.promises.rename(partial, target);
   } finally {
@@ -55,19 +53,31 @@ async function download(guildId: string, clipId: string, target: string): Promis
   }
 }
 
-/** Makes sure a clip is on disk, downloading it if it isn't. */
+async function fetchClipAudio(guildId: string, clipId: string): Promise<Buffer> {
+  const database = getSoundboardDatabase();
+  if (!database) throw new Error('Firebase is not configured.');
+  const encoded: unknown = (await database.ref(`audio/${guildId}/${clipId}`).get()).val();
+  if (typeof encoded !== 'string') throw new Error(`Clip ${clipId} has no audio in Firebase.`);
+  return Buffer.from(encoded, 'base64');
+}
+
+/** Makes sure a decoded file is on disk, downloading it if it isn't. */
+async function ensureFile(target: string, fetchAudio: () => Promise<Buffer>): Promise<void> {
+  let pending = downloads.get(target);
+  if (!pending) {
+    if (fs.existsSync(target)) return;
+    pending = download(target, fetchAudio).finally(() => downloads.delete(target));
+    downloads.set(target, pending);
+  }
+  await pending;
+}
+
+/** Makes sure a clip is on disk. Returns where. */
 async function ensureCached(guildId: string, clipId: string, version: unknown): Promise<string> {
   if (!isSafeId(guildId) || !isSafeId(clipId)) throw new Error('Invalid clip ID.');
   if (typeof version !== 'number') throw new Error(`Clip ${clipId} does not exist.`);
   const target = clipPath(guildId, clipId, version);
-
-  let pending = downloads.get(target);
-  if (!pending) {
-    if (fs.existsSync(target)) return target;
-    pending = download(guildId, clipId, target).finally(() => downloads.delete(target));
-    downloads.set(target, pending);
-  }
-  await pending;
+  await ensureFile(target, () => fetchClipAudio(guildId, clipId));
   return target;
 }
 
@@ -89,7 +99,18 @@ function keepLoaded(file: string, pcm: Buffer): void {
 /** The clip's 48kHz/stereo/16-bit PCM, from where its sound begins. */
 export async function loadClip(guildId: string, clipId: string): Promise<Buffer> {
   const version = watched.get(guildId)?.versions.get(clipId) ?? (await fetchVersion(guildId, clipId));
-  const file = await ensureCached(guildId, clipId, version);
+  return readPcm(await ensureCached(guildId, clipId, version));
+}
+
+/** A MyInstants sound, as the same kind of PCM. */
+export async function loadInstant(name: string): Promise<Buffer> {
+  // Hashed, because names can differ only in capitals, which some disks ignore.
+  const file = path.join(CACHE_DIR, 'instants', `${createHash('sha256').update(name).digest('hex')}.pcm`);
+  await ensureFile(file, () => downloadInstant(name));
+  return readPcm(file);
+}
+
+async function readPcm(file: string): Promise<Buffer> {
   const now = new Date();
   // The modification time is what sweep() measures age by.
   await fs.promises.utimes(file, now, now).catch(() => {});
