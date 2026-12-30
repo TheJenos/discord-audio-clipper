@@ -7,6 +7,7 @@ import clipCommand from './commands/clip';
 import autojoinCommand from './commands/autojoin';
 import voiceclipCommand from './commands/voiceclip';
 import soundboardCommand from './commands/soundboard';
+import soundboardButtonsCommand from './commands/soundboardButtons';
 import soundboardRoleCommand from './commands/soundboardRole';
 
 const commands = [
@@ -16,6 +17,7 @@ const commands = [
   autojoinCommand,
   voiceclipCommand,
   soundboardCommand,
+  soundboardButtonsCommand,
   soundboardRoleCommand,
 ].map((command) => command.data.toJSON());
 

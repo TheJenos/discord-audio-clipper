@@ -1,9 +1,10 @@
 import { PermissionFlagsBits } from 'discord.js';
-import type { Client, Guild, VoiceBasedChannel } from 'discord.js';
+import type { Client, Guild, GuildMember, VoiceBasedChannel } from 'discord.js';
 import type { Database } from 'firebase-admin/database';
 import { ServerValue } from 'firebase-admin/database';
 import { forEachGuild } from './forEachGuild';
-import { describeMember, findMember, getLinkedUser } from './people';
+import { describeMember } from './people';
+import type { Playable } from './playSound';
 
 // Who played what and where, at history/<guildId>, for the Activity to show. The
 // Activity itself writes who changed what, at changes/<guildId>. Both are only
@@ -48,17 +49,16 @@ async function getClipName(database: Database, guildId: string, clipId: string):
 export async function recordPlay(
   database: Database,
   channel: VoiceBasedChannel,
-  played: { clipId: string } | { instant: string; name: string },
-  uid: unknown
+  played: Playable,
+  findPlayer: () => Promise<GuildMember | null>
 ): Promise<void> {
   const { guild } = channel;
-  const [name, userId] = await Promise.all([
+  const [name, member] = await Promise.all([
     'name' in played ? played.name : getClipName(database, guild.id, played.clipId),
-    typeof uid === 'string' ? getLinkedUser(database, uid) : null,
+    findPlayer(),
   ]);
   // Deleted while it was loading.
   if (!name) return;
-  const member = userId ? await findMember(guild, userId, false) : null;
   await database.ref(`history/${guild.id}`).push({
     ...played,
     name,

@@ -1,6 +1,7 @@
 // Builds the static page into dist/. Settings come from the environment
 // (Netlify's site settings), or from activity/.env when building locally.
-import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { build } from 'esbuild';
@@ -35,7 +36,21 @@ await build({
   minify: true,
   define: { BUILD: JSON.stringify(settings) },
 });
-for (const file of ['index.html', 'privacy.html', 'terms.html', 'style.css', 'logo.svg']) await cp(path.join(here, file), path.join(out, file));
+
+// Discord's proxy has browsers keep everything but the HTML for 4 hours, whatever
+// Netlify says. So each file's address includes a hash of what's in it, and a new
+// version is a new address.
+const versions = new Map();
+const addVersion = (file, content) =>
+  versions.set(`/${file}`, `/${file}?v=${createHash('sha256').update(content).digest('hex').slice(0, 12)}`);
+const useVersions = (text) => text.replace(/(["'])(\/[\w.-]+)\1/g, (all, quote, url) => quote + (versions.get(url) ?? url) + quote);
+addVersion('app.js', await readFile(path.join(out, 'app.js')));
+// In this order, because the styles use the logo and the pages use everything.
+for (const file of ['logo.svg', 'style.css', 'index.html', 'privacy.html', 'terms.html']) {
+  const content = useVersions(await readFile(path.join(here, file), 'utf8'));
+  await writeFile(path.join(out, file), content);
+  addVersion(file, content);
+}
 
 // The emoji picker's list, by group: [emoji, name, other words to search for].
 // Later emoji versions don't show on every device yet.

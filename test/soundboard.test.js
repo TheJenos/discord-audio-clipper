@@ -392,6 +392,98 @@ test('MyInstants sounds that are missing, moved, too large, not audio or misname
     assert.equal(guild.A.heard.length, 0);
   })));
 
+// --- The message with buttons ---
+
+const { default: buttonsCommand } = require('../dist/commands/soundboardButtons');
+const { handleButtonBoardPress, isButtonBoardPress } = require('../dist/soundboard/buttonBoard');
+
+const labels = (message) => message.components.map((row) => row.toJSON().components.map((button) => button.label));
+const findButton = (message, text) =>
+  message.components.flatMap((row) => row.toJSON().components).find((button) => button.label.includes(text));
+async function postBoard() {
+  let message;
+  await buttonsCommand.execute({ guildId: guild.id, reply: async (reply) => { message = reply; } });
+  return message;
+}
+/** Presses a button on the message, which changes as it would on Discord. */
+async function pressButton(message, text, channel) {
+  const { custom_id: customId, disabled } = findButton(message, text);
+  assert.ok(isButtonBoardPress(customId) && !disabled);
+  const told = [];
+  let edits = 0;
+  await handleButtonBoardPress({
+    customId, guildId: guild.id, message, inCachedGuild: () => true,
+    member: { displayName: 'Nick', user: { username: 'nick' }, voice: { channel } },
+    deferUpdate: async () => {},
+    followUp: async (reply) => { assert.ok(reply.ephemeral); told.push(reply.content); },
+    editReply: async (next) => { edits++; Object.assign(message, next); },
+  });
+  return { told, edits };
+}
+
+test('a button plays its sound where the person is, and is recorded', async () => {
+  const message = await postBoard();
+  assert.deepEqual(labels(message), [['🔊 high', '🔊 low']]);
+  assert.deepEqual(await pressButton(message, 'low', guild.A), { told: [], edits: 0 });
+  await until(() => guild.A.heard.length > 20, 'audio');
+  assert.ok(strength(guild.A, 450, 3, 15) > 4000);
+  const history = async () => Object.values((await db.ref(`history/${guild.id}`).get()).val() ?? {});
+  await until(async () => (await history()).length === 1, 'history');
+  const { at, ...entry } = (await history())[0];
+  assert.deepEqual(entry, { clipId: 'low', name: 'low', by: 'Nick (@nick)', channel: 'A' });
+});
+
+test('the buttons say what went wrong, and catch up with changed sounds', () => quiet(async () => {
+  const message = await postBoard();
+  const outside = await pressButton(message, 'low', null);
+  assert.match(outside.told[0], /Join a voice channel/);
+  assert.equal(outside.edits, 0);
+
+  await db.ref().update({ [`clips/${guild.id}/low`]: null, [`audio/${guild.id}/low`]: null });
+  await db.ref(`clips/${guild.id}/high`).update({ name: 'renamed', emoji: '🎺' });
+  const deleted = await pressButton(message, 'low', guild.A);
+  assert.match(deleted.told[0], /deleted/);
+  assert.deepEqual(labels(message), [['🎺 renamed']]);
+
+  await db.ref(`clips/${guild.id}`).remove();
+  await pressButton(message, 'renamed', guild.A);
+  assert.deepEqual(message.components, []);
+  assert.equal((await postBoard()).ephemeral, true, 'nothing to post');
+  assert.equal(guild.A.heard.length, 0);
+}));
+
+test('the buttons are in order, on pages when they do not all fit', async () => {
+  const setClips = (count) => db.ref(`clips/${guild.id}`).set(Object.fromEntries(
+    Array.from({ length: count }, (_, i) => [`c${i}`, { name: `Sound ${i}`, seconds: 1, size: 1, addedAt: 1, order: count - i }])
+  ));
+  await quiet(async () => {
+    await setClips(25);
+    assert.deepEqual(labels(await postBoard()).map((row) => row.length), [5, 5, 5, 5, 5]);
+
+    await setClips(45);
+    const message = await postBoard();
+    assert.equal(labels(message)[0][0], '🔊 Sound 44');
+    assert.deepEqual(labels(message)[4], ['◀ Previous', 'Page 1 of 3', 'Next ▶']);
+    assert.equal(findButton(message, 'Previous').disabled, true);
+    await pressButton(message, 'Next', null);
+    await pressButton(message, 'Next', null);
+    assert.deepEqual(labels(message).map((row) => row.length), [5, 3]);
+    assert.equal(findButton(message, 'Next').disabled, true);
+    const ids = message.components.flatMap((row) => row.toJSON().components.map((button) => button.custom_id));
+    assert.equal(new Set(ids).size, ids.length, 'Discord refuses repeated IDs');
+
+    await setClips(30);
+    await pressButton(message, 'Previous', null);
+    assert.deepEqual(labels(message).at(-1), ['◀ Previous', 'Page 2 of 2', 'Next ▶']);
+
+    const id = 'x'.repeat(64);
+    await db.ref(`clips/${guild.id}`).set({ [id]: { name: '😀'.repeat(30), emoji: '👨‍👩‍👧‍👦'.repeat(2), addedAt: 1 } });
+    const { label, custom_id: customId } = findButton(await postBoard(), '😀');
+    assert.ok(label.length <= 80 && label.isWellFormed() && customId.length <= 100, label);
+    await sleep(100);
+  });
+});
+
 // --- Who may change sounds ---
 
 const { ensureManagerRole, giveManagerRole, MANAGER_ROLE_NAME } = require('../dist/soundboard/managerRole');

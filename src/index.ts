@@ -5,6 +5,7 @@ import * as recorder from './voice/recorder';
 import { connectAndRecord } from './voice/connect';
 import * as channelVisits from './voice/channelVisits';
 import * as leaveGrace from './voice/leaveGrace';
+import { handleButtonBoardPress, isButtonBoardPress } from './soundboard/buttonBoard';
 import { ensureManagerRole } from './soundboard/managerRole';
 import { startPlayListener } from './soundboard/playListener';
 import * as settingsStore from './store/settingsStore';
@@ -15,6 +16,7 @@ import clipCommand from './commands/clip';
 import autojoinCommand from './commands/autojoin';
 import voiceclipCommand from './commands/voiceclip';
 import soundboardCommand from './commands/soundboard';
+import soundboardButtonsCommand from './commands/soundboardButtons';
 import soundboardRoleCommand from './commands/soundboardRole';
 
 const client = new Client({
@@ -29,6 +31,7 @@ for (const command of [
   autojoinCommand,
   voiceclipCommand,
   soundboardCommand,
+  soundboardButtonsCommand,
   soundboardRoleCommand,
 ]) {
   client.commands.set(command.data.name, command);
@@ -65,6 +68,12 @@ client.on('guildCreate', async (guild) => {
 });
 
 client.on('interactionCreate', async (interaction) => {
+  if (interaction.isButton() && isButtonBoardPress(interaction.customId)) {
+    await handleButtonBoardPress(interaction).catch((err) => {
+      console.error(`Error handling the soundboard button ${interaction.customId}:`, err);
+    });
+    return;
+  }
   if (!interaction.isChatInputCommand()) return;
 
   const command = client.commands.get(interaction.commandName);

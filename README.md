@@ -42,6 +42,8 @@ troubleshooting, see **[docs/GUIDE.md](docs/GUIDE.md)**.
   keyword-spotting model — no account, API key, or per-use cost, but it
   needs a one-time setup step by whoever runs the bot — see
   [docs/GUIDE.md](docs/GUIDE.md#6-voiceclip-clip-that-setup).
+- `/soundboard-buttons` posts the soundboard as a message with a button for each
+  sound, for playing without opening anything.
 - `/soundboard` opens a Discord Activity where people play sounds into their
   voice channel, several at once, keep favourites at the top, and see who played
   what. Members with the **Soundboard Manager** role

@@ -658,6 +658,16 @@ In Discord's small floating (picture-in-picture) window, the Activity shows only
 the sounds, favourites first, and on desktop and web they can be played from
 there.
 
+### `/soundboard-buttons`
+
+Posts the soundboard in the channel as a message with a button for each sound.
+Anyone who can see it can press one to play it in the voice channel they're in,
+just like in the Activity, and it shows up in the history. The order is the
+Activity's. Up to 25 sounds fit; with more there are 20 a page, and turning the
+page turns it for everyone. The message catches up with added, renamed and
+deleted sounds the next time someone presses a button on it, and keeps working
+after a restart. Adding and changing sounds is only possible in the Activity.
+
 ### `/soundboard-role`
 
 Creates the **Soundboard Manager** role, or says which role it is if the server
@@ -873,6 +883,7 @@ src/
     autojoin.ts
     voiceclip.ts
     soundboard.ts           opens the soundboard Activity
+    soundboardButtons.ts    posts the soundboard as a message with buttons
     soundboardRole.ts       creates the soundboard's manager role
   voice/
     connect.ts             shared "join channel + start recording" helper
@@ -897,6 +908,8 @@ src/
     decodeAudio.ts           ffmpeg decode of uploaded files
     leadingSilence.ts        skips the silence clips start with
     instants.ts              downloads sounds from MyInstants
+    playSound.ts             loads, plays and records a sound
+    buttonBoard.ts           the message with buttons, and its presses
   store/
     settingsStore.ts         JSON-backed per-guild settings
 assets/
@@ -1101,6 +1114,10 @@ enough, with no card.
 
 When you update from a version without the role, deploy the rules, the page and
 the bot together: the old page can't add or delete sounds under the new rules.
+
+Discord has browsers keep the page's script and styles for 4 hours. The build
+adds a hash of each file to its address in the HTML, which is never kept, so a
+new version shows up the next time someone opens the soundboard.
 
 ### Limits
 

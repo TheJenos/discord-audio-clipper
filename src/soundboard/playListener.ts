@@ -1,13 +1,15 @@
 import type { Client, Guild } from 'discord.js';
 import type { DataSnapshot, Database } from 'firebase-admin/database';
-import { PlaybackError, playInChannel } from '../voice/channelVisits';
+import { PlaybackError } from '../voice/channelVisits';
 import { warmUpEncoder } from '../voice/mixPlayer';
-import { loadClip, loadInstant, startSweeping, unwatchClips, watchClips } from './clipCache';
+import { startSweeping, unwatchClips, watchClips } from './clipCache';
 import { startAccessListener } from './accessListener';
 import { getSoundboardDatabase } from './firebase';
 import { forEachGuild } from './forEachGuild';
 import { isInstantFile } from './instants';
-import { recordPlay, startTrimmingHistory } from './playHistory';
+import { findMember, getLinkedUser } from './people';
+import { startTrimmingHistory } from './playHistory';
+import { explainFailure, playSound } from './playSound';
 
 // Listens for the Activity's play requests at plays/<guildId> and plays them.
 // A request disappears when it has been picked up, which is how the Activity
@@ -89,18 +91,12 @@ async function handleRequest(database: Database, guild: Guild, request: DataSnap
     const isInstant = isInstantFile(instant) && typeof name === 'string';
     if (!isInstant && typeof clipId !== 'string') throw new PlaybackError('That clip no longer exists.');
     const channel = resolveChannel(guild, channelId);
-    const loading = isInstant ? loadInstant(instant) : loadClip(guild.id, clipId as string);
-    const sound = loading.catch((err) => {
-      console.error(`Could not load soundboard clip ${isInstant ? instant : clipId} in guild ${guild.id}:`, err);
-      throw new PlaybackError("That clip couldn't be loaded.");
-    });
-    await playInChannel(channel, sound);
-    recordPlay(database, channel, isInstant ? { instant, name } : { clipId: clipId as string }, uid).catch((err) => {
-      console.error(`Could not record a soundboard play in guild ${guild.id}:`, err);
+    await playSound(database, channel, isInstant ? { instant, name } : { clipId: clipId as string }, async () => {
+      const userId = typeof uid === 'string' ? await getLinkedUser(database, uid) : null;
+      return userId ? findMember(guild, userId, false) : null;
     });
   } catch (err) {
-    if (!(err instanceof PlaybackError)) console.error(`Soundboard play failed in guild ${guild.id}:`, err);
-    const message = err instanceof PlaybackError ? err.message : 'Something went wrong while playing that clip.';
+    const message = explainFailure(err, guild.id);
     await removed;
     await database
       .ref(`plays/${guild.id}/${request.key}`)
